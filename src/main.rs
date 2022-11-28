@@ -1,67 +1,63 @@
-#[derive(Debug)]
-#[repr(u8)]
-enum OpCode {
-    Return,
-    Constant,
-    Unknown,
-}
+mod types;
+mod vm;
+mod scanner;
 
-impl From<u8> for OpCode {
-    fn from(byte: u8) -> Self {
-        match byte {
-            0 => OpCode::Return,
-            1 => OpCode::Constant,
-            _ => OpCode::Unknown,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-enum Value {
-    Double(f64),
-}
-
-#[derive(Debug)]
-struct Chunk {
-    ops: Vec<u8>,
-    constants: Vec<Value>,
-    lines: Vec<u32>,
-}
+use crate::types::OpCode;
+use crate::types::Value;
+use crate::vm::InterpretResult;
 
 fn main() {
-    let chunk = Chunk {
-        ops: vec![OpCode::Return as u8, OpCode::Constant as u8, 0],
-        constants: vec![Value::Double(1.2)],
-        lines: vec![1, 1, 1],
-    };
-    dissemble(&chunk);
-}
+    let mut chunk = vm::Chunk::new();
+    chunk.write_constant(Value::Double(1.2), 1);
+    chunk.write_constant(Value::Double(3.4), 1);
+    chunk.write(OpCode::Add, 1);
+    chunk.write(OpCode::Negate, 1);
+    chunk.write_constant(Value::Double(4.6), 1);
+    chunk.write(OpCode::Divide, 1);
+    chunk.write(OpCode::Return, 1);
 
-fn dissemble(chunk: &Chunk) {
-    let mut offset = 0;
-    while offset < chunk.ops.len() {
-        offset = dissemble_instruction(chunk, offset);
+    let mut vm = vm::VM::new(&chunk);
+    let result = vm.interpret();
+    match result {
+        InterpretResult::Ok(val) => println!("Ok {:?}", val),
+        InterpretResult::CompileError => println!("Compile error"),
+        InterpretResult::RuntimeError => println!("Runtime error"),
     }
 }
 
-fn dissemble_instruction(chunk: &Chunk, offset: usize) -> usize {
-    let op = OpCode::from(chunk.ops[offset]);
-    let line = chunk.lines[offset];
-    print!("{:04} ", offset);
-    if offset > 0 && chunk.lines[offset] == chunk.lines[offset - 1] {
-        print!("   | ");
-    } else {
-        print!("{:04} ", line);
-    }
-    println!("{:?}", op);
+// unit tests for Scanner
 
-    match op {
-        OpCode::Return => offset + 1,
-        OpCode::Constant => {
-            let value = &chunk.constants[chunk.ops[offset + 1] as usize];
-            println!("{:04}    | {:?}", offset + 1, value);
-            offset + 2
-        },
-        OpCode::Unknown => panic!("Unknown opcode"),
+#[cfg(test)]
+mod tests {
+    use crate::types::Token;
+    use crate::scanner::scan;
+
+    #[test]
+    fn test_scan_tokens() {
+        let tokens: Vec<Token> = scan("var a = 1.2;").collect();
+        assert_eq!(tokens.len(), 6);
+        assert_eq!(tokens[0], Token::Var { line: 1 });
+        assert_eq!(tokens[1], Token::Identifier { line: 1, value: "a" });
+        assert_eq!(tokens[2], Token::Equal { line: 1 });
+        assert_eq!(tokens[3], Token::Number { line: 1, value: 1.2 });
+        assert_eq!(tokens[4], Token::Semicolon { line: 1 });
+        assert_eq!(tokens[5], Token::Eof { line: 1 });
+    }
+
+    #[test]
+    fn test_scan_tokens2() {
+        let tokens: Vec<Token> = scan("var a = 1.2; var b = 3.4;").collect();
+        assert_eq!(tokens.len(), 11);
+        assert_eq!(tokens[0], Token::Var { line: 1 });
+        assert_eq!(tokens[1], Token::Identifier { line: 1, value: "a" });
+        assert_eq!(tokens[2], Token::Equal { line: 1 });
+        assert_eq!(tokens[3], Token::Number { line: 1, value: 1.2 });
+        assert_eq!(tokens[4], Token::Semicolon { line: 1 });
+        assert_eq!(tokens[5], Token::Var { line: 1 });
+        assert_eq!(tokens[6], Token::Identifier { line: 1, value: "b" });
+        assert_eq!(tokens[7], Token::Equal { line: 1 });
+        assert_eq!(tokens[8], Token::Number { line: 1, value: 3.4 });
+        assert_eq!(tokens[9], Token::Semicolon { line: 1 });
+        assert_eq!(tokens[10], Token::Eof { line: 1 });
     }
 }
