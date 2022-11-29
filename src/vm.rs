@@ -7,7 +7,7 @@ use string_interner::DefaultSymbol;
 use string_interner::StringInterner;
 
 
-pub fn interpret(chunk: &Chunk) -> InterpretResult {
+pub fn interpret(chunk: Chunk) -> InterpretResult {
     let mut vm = VM::new(chunk);
     vm.interpret()
 }
@@ -82,18 +82,16 @@ impl Index<usize> for Chunk {
     }
 }
 
-pub struct VM<'a> {
-    chunk: &'a Chunk,
-    interner: StringInterner,
+pub struct VM {
+    chunk: Chunk,
     ip: usize,
     stack: Vec<Value>,
 }
 
-impl<'a> VM<'a> {
-    pub fn new(chunk: &'a Chunk) -> Self {
+impl VM {
+    pub fn new(chunk: Chunk) -> Self {
         return Self {
             chunk,
-            interner: StringInterner::default(),
             ip: 0,
             stack: Vec::with_capacity(256),
         };
@@ -146,7 +144,7 @@ impl<'a> VM<'a> {
                             let a = self.chunk.resolve(a);
                             let b = self.chunk.resolve(b);
                             let c = format!("{}{}", a, b);
-                            let c = self.interner.get_or_intern(c.as_str());
+                            let c = self.chunk.intern(c.as_str());
                             self.push(Value::String(c))
                         }
                         _ => return InterpretResult::RuntimeError,
@@ -220,6 +218,16 @@ impl<'a> VM<'a> {
                         (Value::Number(a), Value::Number(b)) => self.push(Value::Bool(a < b)),
                         _ => return InterpretResult::RuntimeError,
                     }
+                }
+                OpCode::Print => {
+                    let value = self.pop();
+                    match value {
+                        Value::String(s) => println!("{}", self.chunk.resolve(s)),
+                        value => println!("{}", value),
+                    }
+                }
+                OpCode::Pop => {
+                    self.pop();
                 }
                 _ => {
                     println!("Unknown opcode {}", op as u8);

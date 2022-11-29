@@ -7,14 +7,12 @@ use crate::types::Token;
 use crate::types::TokenKind;
 use crate::types::Value;
 
-use std::iter::Peekable;
-
-pub struct Parser<'a> {
-    scanner: Peekable<Scanner<'a>>,
-    pub compiler: Compiler,
+pub(crate) trait Parser {
+    fn expression(&mut self) -> Result<(), CompileError>;
+    fn end(&mut self) -> Result<(), CompileError>;
 }
 
-type ParseFn<'a> = fn(&mut Parser<'a>, bool) -> Result<(), CompileError>;
+type ParseFn<'a> = fn(&mut Compiler<'a>, bool) -> Result<(), CompileError>;
 struct ParseRule<'a> {
     prefix: Option<ParseFn<'a>>,
     infix: Option<ParseFn<'a>>,
@@ -25,7 +23,7 @@ impl<'a> From<&TokenKind<'a>> for ParseRule<'a> {
     fn from(token: &TokenKind<'a>) -> Self {
         match token {
             TokenKind::LeftParen => ParseRule {
-                prefix: Some(Parser::grouping),
+                prefix: Some(Compiler::grouping),
                 infix: None,
                 precedence: Precedence::None,
             },
@@ -55,13 +53,13 @@ impl<'a> From<&TokenKind<'a>> for ParseRule<'a> {
                 precedence: Precedence::None,
             },
             TokenKind::Minus => ParseRule {
-                prefix: Some(Parser::unary),
-                infix: Some(Parser::binary),
+                prefix: Some(Compiler::unary),
+                infix: Some(Compiler::binary),
                 precedence: Precedence::Term,
             },
             TokenKind::Plus => ParseRule {
                 prefix: None,
-                infix: Some(Parser::binary),
+                infix: Some(Compiler::binary),
                 precedence: Precedence::Term,
             },
             TokenKind::Semicolon => ParseRule {
@@ -71,22 +69,22 @@ impl<'a> From<&TokenKind<'a>> for ParseRule<'a> {
             },
             TokenKind::Slash => ParseRule {
                 prefix: None,
-                infix: Some(Parser::binary),
+                infix: Some(Compiler::binary),
                 precedence: Precedence::Factor,
             },
             TokenKind::Star => ParseRule {
                 prefix: None,
-                infix: Some(Parser::binary),
+                infix: Some(Compiler::binary),
                 precedence: Precedence::Factor,
             },
             TokenKind::Bang => ParseRule {
-                prefix: Some(Parser::unary),
+                prefix: Some(Compiler::unary),
                 infix: None,
                 precedence: Precedence::None,
             },
             TokenKind::BangEqual => ParseRule {
                 prefix: None,
-                infix: Some(Parser::binary),
+                infix: Some(Compiler::binary),
                 precedence: Precedence::Equality,
             },
             TokenKind::Equal => ParseRule {
@@ -96,27 +94,27 @@ impl<'a> From<&TokenKind<'a>> for ParseRule<'a> {
             },
             TokenKind::EqualEqual => ParseRule {
                 prefix: None,
-                infix: Some(Parser::binary),
+                infix: Some(Compiler::binary),
                 precedence: Precedence::Equality,
             },
             TokenKind::Greater => ParseRule {
                 prefix: None,
-                infix: Some(Parser::binary),
+                infix: Some(Compiler::binary),
                 precedence: Precedence::Comparison,
             },
             TokenKind::GreaterEqual => ParseRule {
                 prefix: None,
-                infix: Some(Parser::binary),
+                infix: Some(Compiler::binary),
                 precedence: Precedence::Comparison,
             },
             TokenKind::Less => ParseRule {
                 prefix: None,
-                infix: Some(Parser::binary),
+                infix: Some(Compiler::binary),
                 precedence: Precedence::Comparison,
             },
             TokenKind::LessEqual => ParseRule {
                 prefix: None,
-                infix: Some(Parser::binary),
+                infix: Some(Compiler::binary),
                 precedence: Precedence::Comparison,
             },
             TokenKind::Identifier(_) => ParseRule {
@@ -125,12 +123,12 @@ impl<'a> From<&TokenKind<'a>> for ParseRule<'a> {
                 precedence: Precedence::None,
             },
             TokenKind::String(_) => ParseRule {
-                prefix: Some(Parser::string),
+                prefix: Some(Compiler::string),
                 infix: None,
                 precedence: Precedence::None,
             },
             TokenKind::Number(_) => ParseRule {
-                prefix: Some(Parser::number),
+                prefix: Some(Compiler::number),
                 infix: None,
                 precedence: Precedence::None,
             },
@@ -150,7 +148,7 @@ impl<'a> From<&TokenKind<'a>> for ParseRule<'a> {
                 precedence: Precedence::None,
             },
             TokenKind::False => ParseRule {
-                prefix: Some(Parser::literal),
+                prefix: Some(Compiler::literal),
                 infix: None,
                 precedence: Precedence::None,
             },
@@ -170,7 +168,7 @@ impl<'a> From<&TokenKind<'a>> for ParseRule<'a> {
                 precedence: Precedence::None,
             },
             TokenKind::Nil => ParseRule {
-                prefix: Some(Parser::literal),
+                prefix: Some(Compiler::literal),
                 infix: None,
                 precedence: Precedence::None,
             },
@@ -200,7 +198,7 @@ impl<'a> From<&TokenKind<'a>> for ParseRule<'a> {
                 precedence: Precedence::None,
             },
             TokenKind::True => ParseRule {
-                prefix: Some(Parser::literal),
+                prefix: Some(Compiler::literal),
                 infix: None,
                 precedence: Precedence::None,
             },
@@ -238,17 +236,28 @@ impl<'a> From<&TokenKind<'a>> for ParseRule<'a> {
     }
 }
 
-impl<'a> Parser<'a> {
-    pub fn new(source: &'a str) -> Parser<'a> {
-        let scanner = Scanner::new(source).peekable();
-        let compiler = Compiler::new();
-        Parser { scanner, compiler }
+impl Parser for Compiler<'_> {
+    fn expression(&mut self) -> Result<(), CompileError> {
+        println!("expression");
+        self.parse_precedence(Precedence::Assignment)?;
+        Ok(())
     }
 
+    fn end(&mut self) -> Result<(), CompileError> {
+        let token = self.next();
+        if token.kind() != &TokenKind::Eof {
+            return Err(self.error("Expect end of expression."));
+        }
+        // self.compiler.end();
+
+        Ok(())
+    }
+}
+
+impl<'a> Compiler<'a> {
     fn next(&mut self) -> Token<'a> {
         let token = self.scanner.next().unwrap();
-
-        self.compiler.line = token.line();
+        self.line = token.line();
         token
     }
 
@@ -266,8 +275,7 @@ impl<'a> Parser<'a> {
         if token.kind() != &TokenKind::Eof {
             return Err(self.error("Expect end of expression."));
         }
-        self.compiler.end();
-
+        // self.compiler.end();
         Ok(())
     }
 
@@ -280,9 +288,26 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub fn expression(&mut self) -> Result<(), CompileError> {
-        println!("expression");
-        self.parse_precedence(Precedence::Assignment)?;
+    pub fn statement(&mut self) -> Result<(), CompileError> {
+        if self.peek().matches(TokenKind::Print) {
+            self.print_statement()
+        } else {
+            self.expression_statement()
+        }
+    }
+
+    pub fn print_statement(&mut self) -> Result<(), CompileError> {
+        self.next();
+        self.expression()?;
+        self.consume(TokenKind::Semicolon, "Expect ';' after value.")?;
+        self.emit_op(OpCode::Print);
+        Ok(())
+    }
+
+    pub fn expression_statement(&mut self) -> Result<(), CompileError> {
+        self.expression()?;
+        self.consume(TokenKind::Semicolon, "Expect ';' after value.")?;
+        self.emit_op(OpCode::Pop);
         Ok(())
     }
 
@@ -311,7 +336,7 @@ impl<'a> Parser<'a> {
         println!("number");
         let token = self.next();
         if let TokenKind::Number(value) = token.kind() {
-            self.compiler.emit_constant(Value::Number(*value));
+            self.emit_constant(Value::Number(*value));
             Ok(())
         } else {
             Err(self.error("Expected number. "))
@@ -321,8 +346,7 @@ impl<'a> Parser<'a> {
     fn string<'s>(&mut self, _can_assign: bool) -> Result<(), CompileError> {
         let token = self.next();
         if let TokenKind::String(value) = token.kind() {
-
-            self.compiler.emit_string(value);
+            self.emit_string(value);
             Ok(())
         } else {
             Err(self.error("Expected string."))
@@ -332,9 +356,9 @@ impl<'a> Parser<'a> {
     fn literal<'s>(&mut self, _can_assign: bool) -> Result<(), CompileError> {
         let token = self.next();
         match token.kind() {
-            TokenKind::False => self.compiler.emit_op(OpCode::False),
-            TokenKind::Nil => self.compiler.emit_op(OpCode::Nil),
-            TokenKind::True => self.compiler.emit_op(OpCode::True),
+            TokenKind::False => self.emit_op(OpCode::False),
+            TokenKind::Nil => self.emit_op(OpCode::Nil),
+            TokenKind::True => self.emit_op(OpCode::True),
             _ => return Err(self.error("Expected literal.")),
         }
         Ok(())
@@ -352,8 +376,8 @@ impl<'a> Parser<'a> {
         let token = self.next();
         self.parse_precedence(Precedence::Unary)?;
         match token.kind() {
-            TokenKind::Minus => self.compiler.emit_op(OpCode::Negate),
-            TokenKind::Bang => self.compiler.emit_op(OpCode::Not),
+            TokenKind::Minus => self.emit_op(OpCode::Negate),
+            TokenKind::Bang => self.emit_op(OpCode::Not),
             _ => return Err(self.error("Expected unary operator.")),
         }
         Ok(())
@@ -365,24 +389,24 @@ impl<'a> Parser<'a> {
         let rule = ParseRule::from(token.kind());
         self.parse_precedence(rule.precedence.increase())?;
         match token.kind() {
-            TokenKind::Plus => self.compiler.emit_op(OpCode::Add),
-            TokenKind::Minus => self.compiler.emit_op(OpCode::Subtract),
-            TokenKind::Star => self.compiler.emit_op(OpCode::Multiply),
-            TokenKind::Slash => self.compiler.emit_op(OpCode::Divide),
-            TokenKind::EqualEqual => self.compiler.emit_op(OpCode::Equal),
+            TokenKind::Plus => self.emit_op(OpCode::Add),
+            TokenKind::Minus => self.emit_op(OpCode::Subtract),
+            TokenKind::Star => self.emit_op(OpCode::Multiply),
+            TokenKind::Slash => self.emit_op(OpCode::Divide),
+            TokenKind::EqualEqual => self.emit_op(OpCode::Equal),
             TokenKind::BangEqual => {
-                self.compiler.emit_op(OpCode::Equal);
-                self.compiler.emit_op(OpCode::Not)
+                self.emit_op(OpCode::Equal);
+                self.emit_op(OpCode::Not)
             }
-            TokenKind::Greater => self.compiler.emit_op(OpCode::Greater),
+            TokenKind::Greater => self.emit_op(OpCode::Greater),
             TokenKind::GreaterEqual => {
-                self.compiler.emit_op(OpCode::Less);
-                self.compiler.emit_op(OpCode::Not)
+                self.emit_op(OpCode::Less);
+                self.emit_op(OpCode::Not)
             }
-            TokenKind::Less => self.compiler.emit_op(OpCode::Less),
+            TokenKind::Less => self.emit_op(OpCode::Less),
             TokenKind::LessEqual => {
-                self.compiler.emit_op(OpCode::Greater);
-                self.compiler.emit_op(OpCode::Not)
+                self.emit_op(OpCode::Greater);
+                self.emit_op(OpCode::Not)
             }
             _ => return Err(self.error("Expected binary operator.")),
         }

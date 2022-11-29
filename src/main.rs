@@ -9,6 +9,7 @@ use std::io;
 use std::env;
 use std::io::prelude::*;
 
+
 fn main() {
     let args: Vec<String> = env::args().collect();
 
@@ -18,7 +19,7 @@ fn main() {
             let mut source = String::new();
             file.read_to_string(&mut source).unwrap();
             let chunk = compiler::compile(&source).unwrap();
-            vm::interpret(&chunk);
+            vm::interpret(chunk);
         }
         [_] => {
             let stdin = io::stdin();
@@ -31,7 +32,7 @@ fn main() {
                     None => break,
                 };
                 let chunk = compiler::compile(&line).unwrap();
-                match vm::interpret(&chunk) {
+                match vm::interpret(chunk) {
                     types::InterpretResult::Ok(a) => println!("{}", a),
                     types::InterpretResult::CompileError(e) => println!("{:?}", e),
                     types::InterpretResult::RuntimeError => println!("runtime error"),
@@ -48,6 +49,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use string_interner::StringInterner;
+
     use crate::compiler::compile;
     use crate::scanner::scan;
     use crate::types::InterpretResult;
@@ -56,7 +59,7 @@ mod tests {
     use crate::types::TokenKind;
     use crate::types::Value;
     use crate::vm::Chunk;
-    use crate::vm::VM;
+    use crate::vm;
 
     #[test]
     fn test_vm_simple() {
@@ -69,8 +72,7 @@ mod tests {
         chunk.write_op(OpCode::Divide, 1);
         chunk.write_op(OpCode::Return, 1);
 
-        let mut vm = VM::new(&chunk);
-        let result = vm.interpret();
+        let result = vm::interpret(chunk);
         assert_eq!(result, InterpretResult::Ok(Value::Number(-1.0)));
     }
 

@@ -18,6 +18,8 @@ pub enum OpCode {
     Equal,
     Greater,
     Less,
+    Print,
+    Pop,
 }
 
 impl From<u8> for OpCode {
