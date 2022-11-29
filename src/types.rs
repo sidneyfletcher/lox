@@ -1,4 +1,5 @@
-use std::mem::transmute;
+use std::{mem, fmt::{Display, Formatter}};
+use string_interner::symbol::DefaultSymbol;
 
 #[derive(Debug)]
 #[repr(u8)]
@@ -10,71 +11,213 @@ pub enum OpCode {
     Subtract,
     Multiply,
     Divide,
+    True,
+    False,
+    Nil,
+    Not,
+    Equal,
+    Greater,
+    Less,
 }
 
 impl From<u8> for OpCode {
     fn from(byte: u8) -> Self {
-        return unsafe { transmute(byte) };
+        return unsafe { mem::transmute(byte) };
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Value {
-    Double(f64),
+    Number(f64),
+    String(DefaultSymbol),
+    Bool(bool),
+    Nil,
+}
+
+impl Display for Value {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Value::Number(n)  => write!(f, "{}", n),
+            Value::String(s) => write!(f, "{:?}", s),
+            Value::Bool(b) => write!(f, "{}", b),
+            Value::Nil => write!(f, "nil"),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Token<'a> {
+pub struct Token<'a> {
+    kind: TokenKind<'a>,
+    line: usize,
+}
+
+#[derive(Debug, PartialEq, Clone)]
+pub enum TokenKind<'a> {
     // Single-character tokens.
-    LeftParen { line: usize },
-    RightParen { line: usize },
-    LeftBrace { line: usize },
-    RightBrace { line: usize },
-    Comma { line: usize },
-    Dot { line: usize },
-    Minus { line: usize },
-    Plus { line: usize },
-    Semicolon { line: usize },
-    Slash { line: usize },
-    Star { line: usize },
+    LeftParen,
+    RightParen,
+    LeftBrace,
+    RightBrace,
+    Comma,
+    Dot,
+    Minus,
+    Plus,
+    Semicolon,
+    Slash,
+    Star,
 
     // One or two character tokens.
-    Bang { line: usize },
-    BangEqual { line: usize },
-    Equal { line: usize },
-    EqualEqual { line: usize },
-    Greater { line: usize },
-    GreaterEqual { line: usize },
-    Less { line: usize },
-    LessEqual { line: usize },
+    Bang,
+    BangEqual,
+    Equal,
+    EqualEqual,
+    Greater,
+    GreaterEqual,
+    Less,
+    LessEqual,
 
     // Literals.
-    Identifier { line: usize, value: &'a str },
-    String { line: usize, value: &'a str },
-    Number { line: usize, value: f64 },
+    Identifier(&'a str),
+    String(&'a str),
+    Number(f64),
 
     // Keywords.
-    And { line: usize },
-    Class { line: usize },
-    Else { line: usize },
-    False { line: usize },
-    Fun { line: usize },
-    For { line: usize },
-    If { line: usize },
-    Nil { line: usize },
-    Or { line: usize },
-    Print { line: usize },
-    Return { line: usize },
-    Super { line: usize },
-    This { line: usize },
-    True { line: usize },
-    Var { line: usize },
-    While { line: usize },
+    And,
+    Class,
+    Else,
+    False,
+    Fun,
+    For,
+    If,
+    Nil,
+    Or,
+    Print,
+    Return,
+    Super,
+    This,
+    True,
+    Var,
+    While,
 
-    // Errors
-    UnexpectedCharacter { line: usize, value: char },
-    UnterminatedString { line: usize },
+    Eof,
+    UnterminatedString,
+    UnterminatedComment,
+    UnexpectedCharacter(char),
+}
 
-    // End of file
-    Eof { line: usize },
+impl<'a> Token<'a> {
+    pub fn new(kind: TokenKind<'a>, line: usize) -> Self {
+        return Token { kind, line };
+    }
+
+    pub fn line(&self) -> usize {
+        return self.line;
+    }
+
+    pub fn kind(&self) -> &TokenKind<'a> {
+        return &self.kind;
+    }
+}
+
+impl PartialEq<TokenKind<'_>> for &TokenKind<'_> {
+    fn eq(&self, other: &TokenKind<'_>) -> bool {
+        return *self == other;
+    }
+}
+
+impl<'a> TokenKind<'a> {
+    pub fn matches(&self, kind: TokenKind<'a>) -> bool {
+        return mem::discriminant(self) == mem::discriminant(&kind);
+    }
+
+    pub fn is_error(&self) -> bool {
+        return match self {
+            TokenKind::UnexpectedCharacter(_) => true,
+            TokenKind::UnterminatedString => true,
+            TokenKind::UnterminatedComment => true,
+            _ => false,
+        };
+    }
+
+    pub fn is_identifier(&self) -> bool {
+        return match self {
+            TokenKind::Identifier(_) => true,
+            _ => false,
+        };
+    }
+
+    pub fn is_string(&self) -> bool {
+        return match self {
+            TokenKind::String(_) => true,
+            _ => false,
+        };
+    }
+
+    pub fn is_number(&self) -> bool {
+        return match self {
+            TokenKind::Number(_) => true,
+            _ => false,
+        };
+    }
+
+    pub fn precedence(&self) -> Precedence {
+        return match self {
+            TokenKind::EqualEqual => Precedence::Equality,
+            TokenKind::BangEqual => Precedence::Equality,
+            TokenKind::Less => Precedence::Comparison,
+            TokenKind::LessEqual => Precedence::Comparison,
+            TokenKind::Greater => Precedence::Comparison,
+            TokenKind::GreaterEqual => Precedence::Comparison,
+            TokenKind::Plus => Precedence::Term,
+            TokenKind::Minus => Precedence::Term,
+            TokenKind::Slash => Precedence::Factor,
+            TokenKind::Star => Precedence::Factor,
+            _ => Precedence::None,
+        };
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Precedence {
+    None,
+    Assignment, // =
+    Or,         // or
+    And,        // and
+    Equality,   // == !=
+    Comparison, // < > <= >=
+    Term,       // + -
+    Factor,     // * /
+    Unary,      // ! -
+    Call,       // . ()
+    Primary,
+}
+
+impl Precedence {
+    pub fn increase(&self) -> Precedence {
+        match self {
+            Precedence::None => Precedence::Assignment,
+            Precedence::Assignment => Precedence::Or,
+            Precedence::Or => Precedence::And,
+            Precedence::And => Precedence::Equality,
+            Precedence::Equality => Precedence::Comparison,
+            Precedence::Comparison => Precedence::Term,
+            Precedence::Term => Precedence::Factor,
+            Precedence::Factor => Precedence::Unary,
+            Precedence::Unary => Precedence::Call,
+            Precedence::Call => Precedence::Primary,
+            Precedence::Primary => Precedence::Primary,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum CompileError {
+    ParseError(String),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum InterpretResult {
+    Ok(Value),
+    CompileError(CompileError),
+    RuntimeError,
 }

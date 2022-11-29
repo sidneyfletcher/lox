@@ -1,70 +1,99 @@
+use crate::dis::dissemble_instruction;
+use crate::types::InterpretResult;
 use crate::types::OpCode;
 use crate::types::Value;
+use std::ops::Index;
+use string_interner::DefaultSymbol;
+use string_interner::StringInterner;
+
+
+pub fn interpret(chunk: &Chunk) -> InterpretResult {
+    let mut vm = VM::new(chunk);
+    vm.interpret()
+}
 
 #[derive(Debug)]
 pub struct Chunk {
-    ops: Vec<u8>,
+    code: Vec<u8>,
     constants: Vec<Value>,
-    lines: Vec<u32>,
+    lines: Vec<usize>,
+    interner: StringInterner,
 }
 
 impl Chunk {
     pub fn new() -> Self {
         return Chunk {
-            ops: Vec::new(),
+            code: Vec::new(),
             constants: Vec::new(),
             lines: Vec::new(),
+            interner: StringInterner::default(),
         };
     }
 
-    pub fn write(&mut self, op: OpCode, line: u32) {
-        self.write_op(op as u8, line);
+    pub fn write_op(&mut self, op: OpCode, line: usize) {
+        self.write(op as u8, line);
     }
 
-    fn write_op(&mut self, op: u8, line: u32) {
-        self.ops.push(op);
+    fn write(&mut self, op: u8, line: usize) {
+        self.code.push(op);
         self.lines.push(line);
     }
 
-    pub fn write_constant(&mut self, value: Value, line: u32) {
-        self.write(OpCode::Constant, line);
-        self.write_op(self.constants.len() as u8, line);
+    pub fn write_constant(&mut self, value: Value, line: usize) {
+        self.write_op(OpCode::Constant, line);
+        self.write(self.constants.len() as u8, line);
         self.constants.push(value);
     }
 
     pub fn get_constant(&self, ip: usize) -> Value {
-        return self.constants[self.ops[ip] as usize].clone();
+        return self.constants[self.code[ip] as usize].clone();
+    }
+
+    pub fn constants(&self) -> &Vec<Value> {
+        return &self.constants;
     }
 
     pub fn get_op(&self, index: usize) -> OpCode {
-        return OpCode::from(self.ops[index]);
+        return OpCode::from(self.code[index]);
     }
 
-    pub fn get_line(&self, index: usize) -> u32 {
+    pub fn get_line(&self, index: usize) -> usize {
         return self.lines[index];
     }
 
-    fn len(&self) -> usize {
-        return self.ops.len();
+    pub fn len(&self) -> usize {
+        return self.code.len();
+    }
+
+    pub fn intern(&mut self, value: &str) -> DefaultSymbol {
+        return self.interner.get_or_intern(value);
+    }
+
+    pub fn resolve(&self, symbol: DefaultSymbol) -> &str {
+        return self.interner.resolve(symbol).unwrap();
+    }
+}
+
+impl Index<usize> for Chunk {
+    type Output = u8;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        return &self.code[index];
     }
 }
 
 pub struct VM<'a> {
     chunk: &'a Chunk,
+    interner: StringInterner,
     ip: usize,
     stack: Vec<Value>,
-}
-
-pub enum InterpretResult {
-    Ok(Value),
-    CompileError,
-    RuntimeError,
 }
 
 impl<'a> VM<'a> {
     pub fn new(chunk: &'a Chunk) -> Self {
         return Self {
             chunk,
+            interner: StringInterner::default(),
             ip: 0,
             stack: Vec::with_capacity(256),
         };
@@ -79,7 +108,7 @@ impl<'a> VM<'a> {
     }
 
     fn pop(&mut self) -> Value {
-        self.stack.pop().unwrap().clone()
+        self.stack.pop().unwrap()
     }
 
     pub fn interpret(&mut self) -> InterpretResult {
@@ -104,35 +133,92 @@ impl<'a> VM<'a> {
                 OpCode::Negate => {
                     let value = self.pop();
                     match value {
-                        Value::Double(val) => self.push(Value::Double(-val)),
+                        Value::Number(val) => self.push(Value::Number(-val)),
+                        _ => return InterpretResult::RuntimeError,
                     }
                 }
                 OpCode::Add => {
                     let b = self.pop();
                     let a = self.pop();
                     match (a, b) {
-                        (Value::Double(a), Value::Double(b)) => self.push(Value::Double(a + b)),
+                        (Value::Number(a), Value::Number(b)) => self.push(Value::Number(a + b)),
+                        (Value::String(a), Value::String(b)) => {
+                            let a = self.chunk.resolve(a);
+                            let b = self.chunk.resolve(b);
+                            let c = format!("{}{}", a, b);
+                            let c = self.interner.get_or_intern(c.as_str());
+                            self.push(Value::String(c))
+                        }
+                        _ => return InterpretResult::RuntimeError,
                     }
                 }
                 OpCode::Subtract => {
                     let b = self.pop();
                     let a = self.pop();
                     match (a, b) {
-                        (Value::Double(a), Value::Double(b)) => self.push(Value::Double(a - b)),
+                        (Value::Number(a), Value::Number(b)) => self.push(Value::Number(a - b)),
+                        _ => return InterpretResult::RuntimeError,
                     }
                 }
                 OpCode::Multiply => {
                     let b = self.pop();
                     let a = self.pop();
                     match (a, b) {
-                        (Value::Double(a), Value::Double(b)) => self.push(Value::Double(a * b)),
+                        (Value::Number(a), Value::Number(b)) => self.push(Value::Number(a * b)),
+                        _ => return InterpretResult::RuntimeError,
                     }
                 }
                 OpCode::Divide => {
                     let b = self.pop();
                     let a = self.pop();
                     match (a, b) {
-                        (Value::Double(a), Value::Double(b)) => self.push(Value::Double(a / b)),
+                        (Value::Number(a), Value::Number(b)) => self.push(Value::Number(a / b)),
+                        _ => return InterpretResult::RuntimeError,
+                    }
+                }
+                OpCode::Nil => {
+                    self.push(Value::Nil);
+                }
+                OpCode::True => {
+                    self.push(Value::Bool(true));
+                }
+                OpCode::False => {
+                    self.push(Value::Bool(false));
+                }
+                OpCode::Not => {
+                    let value = self.pop();
+                    match value {
+                        Value::Nil => self.push(Value::Bool(true)),
+                        Value::Bool(false) => self.push(Value::Bool(true)),
+                        Value::Number(n) if n == 0.0 => self.push(Value::Bool(true)),
+                        _ => self.push(Value::Bool(false)),
+                    }
+                }
+                OpCode::Equal => {
+                    let b = self.pop();
+                    let a = self.pop();
+                    match (a, b) {
+                        (Value::Number(a), Value::Number(b)) => self.push(Value::Bool(a == b)),
+                        (Value::String(a), Value::String(b)) => self.push(Value::Bool(a == b)),
+                        (Value::Bool(a), Value::Bool(b)) => self.push(Value::Bool(a == b)),
+                        (Value::Nil, Value::Nil) => self.push(Value::Bool(true)),
+                        _ => self.push(Value::Bool(false)),
+                    }
+                }
+                OpCode::Greater => {
+                    let b = self.pop();
+                    let a = self.pop();
+                    match (a, b) {
+                        (Value::Number(a), Value::Number(b)) => self.push(Value::Bool(a > b)),
+                        _ => return InterpretResult::RuntimeError,
+                    }
+                }
+                OpCode::Less => {
+                    let b = self.pop();
+                    let a = self.pop();
+                    match (a, b) {
+                        (Value::Number(a), Value::Number(b)) => self.push(Value::Bool(a < b)),
+                        _ => return InterpretResult::RuntimeError,
                     }
                 }
                 _ => {
@@ -141,37 +227,5 @@ impl<'a> VM<'a> {
                 }
             }
         }
-    }
-}
-
-pub fn dissemble(chunk: &Chunk) {
-    let mut offset = 0;
-    while offset < chunk.len() {
-        offset = dissemble_instruction(chunk, offset);
-    }
-}
-
-fn dissemble_instruction(chunk: &Chunk, offset: usize) -> usize {
-    let op = chunk.get_op(offset);
-    let line = chunk.get_line(offset);
-    if offset > 0 && line == chunk.get_line(offset - 1) {
-        println!("{:04}    | {:?}", offset, op);
-    } else {
-        println!("{:04} {:04} {:?}", offset, line, op);
-    }
-
-    match op {
-        OpCode::Return => offset + 1,
-        OpCode::Constant => {
-            let value = &chunk.get_constant(offset + 1);
-            println!("{:04}    | {:?}", offset + 1, value);
-            offset + 2
-        }
-        OpCode::Negate => offset + 1,
-        OpCode::Add => offset + 1,
-        OpCode::Subtract => offset + 1,
-        OpCode::Multiply => offset + 1,
-        OpCode::Divide => offset + 1,
-        _ => panic!("Unknown opcode"),
     }
 }
