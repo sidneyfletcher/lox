@@ -1,5 +1,5 @@
 use std::{mem, fmt::{Display, Formatter}};
-use string_interner::symbol::DefaultSymbol;
+use string_interner::symbol::SymbolU16;
 
 #[derive(Debug)]
 #[repr(u8)]
@@ -20,6 +20,9 @@ pub enum OpCode {
     Less,
     Print,
     Pop,
+    DefineGlobal,
+    GetGlobal,
+    SetGlobal,
 }
 
 impl From<u8> for OpCode {
@@ -31,7 +34,8 @@ impl From<u8> for OpCode {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Number(f64),
-    String(DefaultSymbol),
+    Symbol(SymbolU16),
+    String(SymbolU16),
     Bool(bool),
     Nil,
 }
@@ -40,6 +44,7 @@ impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Value::Number(n)  => write!(f, "{}", n),
+            Value::Symbol(s) => write!(f, "{:?}", s),
             Value::String(s) => write!(f, "{:?}", s),
             Value::Bool(b) => write!(f, "{}", b),
             Value::Nil => write!(f, "nil"),
@@ -51,6 +56,7 @@ impl Display for Value {
 pub struct Token<'a> {
     kind: TokenKind<'a>,
     line: usize,
+    start: usize,
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -81,7 +87,7 @@ pub enum TokenKind<'a> {
     // Literals.
     Identifier(&'a str),
     String(&'a str),
-    Number(f64),
+    Number(&'a str),
 
     // Keywords.
     And,
@@ -108,8 +114,8 @@ pub enum TokenKind<'a> {
 }
 
 impl<'a> Token<'a> {
-    pub fn new(kind: TokenKind<'a>, line: usize) -> Self {
-        return Token { kind, line };
+    pub fn new(kind: TokenKind<'a>, line: usize, start: usize) -> Self {
+        return Token { kind, line, start };
     }
 
     pub fn line(&self) -> usize {
@@ -118,6 +124,36 @@ impl<'a> Token<'a> {
 
     pub fn kind(&self) -> &TokenKind<'a> {
         return &self.kind;
+    }
+
+    pub fn len(&self) -> usize {
+        return match &self.kind {
+            TokenKind::Identifier(s) => s.len(),
+            TokenKind::String(s) => s.len() + 2,
+            TokenKind::Number(s) => s.len(),
+            TokenKind::And => 3,
+            TokenKind::Class => 5,
+            TokenKind::Else => 4,
+            TokenKind::False => 5,
+            TokenKind::Fun => 3,
+            TokenKind::For => 3,
+            TokenKind::If => 2,
+            TokenKind::Nil => 3,
+            TokenKind::Or => 2,
+            TokenKind::Print => 5,
+            TokenKind::Return => 6,
+            TokenKind::Super => 5,
+            TokenKind::This => 4,
+            TokenKind::True => 4,
+            TokenKind::Var => 3,
+            TokenKind::While => 5,
+            TokenKind::Eof => 0,
+            TokenKind::BangEqual => 2,
+            TokenKind::EqualEqual => 2,
+            TokenKind::GreaterEqual => 2,
+            TokenKind::LessEqual => 2,
+            _ => 1,
+        };
     }
 }
 
@@ -214,12 +250,14 @@ impl Precedence {
 
 #[derive(Debug, PartialEq)]
 pub enum CompileError {
+    ScannerError(TokenKind<'static>),
     ParseError(String),
 }
 
 #[derive(Debug, PartialEq)]
+#[allow(dead_code)]
 pub enum InterpretResult {
-    Ok(Value),
+    Ok,
     CompileError(CompileError),
     RuntimeError,
 }

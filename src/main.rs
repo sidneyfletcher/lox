@@ -32,11 +32,7 @@ fn main() {
                     None => break,
                 };
                 let chunk = compiler::compile(&line).unwrap();
-                match vm::interpret(chunk) {
-                    types::InterpretResult::Ok(a) => println!("{}", a),
-                    types::InterpretResult::CompileError(e) => println!("{:?}", e),
-                    types::InterpretResult::RuntimeError => println!("runtime error"),
-                }
+                vm::interpret(chunk);
             }
         }
         _ => {
@@ -49,9 +45,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use string_interner::StringInterner;
-
     use crate::compiler::compile;
+    use crate::dis::dissemble;
     use crate::scanner::scan;
     use crate::types::InterpretResult;
     use crate::types::OpCode;
@@ -73,7 +68,7 @@ mod tests {
         chunk.write_op(OpCode::Return, 1);
 
         let result = vm::interpret(chunk);
-        assert_eq!(result, InterpretResult::Ok(Value::Number(-1.0)));
+        assert_eq!(result, InterpretResult::Ok);
     }
 
     #[test]
@@ -83,7 +78,7 @@ mod tests {
         assert_eq!(tokens[0].kind(), TokenKind::Var);
         assert_eq!(tokens[1].kind(), TokenKind::Identifier("a"));
         assert_eq!(tokens[2].kind(), TokenKind::Equal);
-        assert_eq!(tokens[3].kind(), TokenKind::Number(1.2));
+        assert_eq!(tokens[3].kind(), TokenKind::Number("1.2"));
         assert_eq!(tokens[4].kind(), TokenKind::Semicolon);
         assert_eq!(tokens[5].kind(), TokenKind::Eof);
     }
@@ -95,12 +90,12 @@ mod tests {
         assert_eq!(tokens[0].kind(), TokenKind::Var);
         assert_eq!(tokens[1].kind(), TokenKind::Identifier("a"));
         assert_eq!(tokens[2].kind(), TokenKind::Equal);
-        assert_eq!(tokens[3].kind(), TokenKind::Number(1.2));
+        assert_eq!(tokens[3].kind(), TokenKind::Number("1.2"));
         assert_eq!(tokens[4].kind(), TokenKind::Semicolon);
         assert_eq!(tokens[5].kind(), TokenKind::Var);
         assert_eq!(tokens[6].kind(), TokenKind::Identifier("b"));
         assert_eq!(tokens[7].kind(), TokenKind::Equal);
-        assert_eq!(tokens[8].kind(), TokenKind::Number(3.4));
+        assert_eq!(tokens[8].kind(), TokenKind::Number("3.4"));
         assert_eq!(tokens[9].kind(), TokenKind::Semicolon);
         assert_eq!(tokens[10].kind(), TokenKind::Eof);
     }
@@ -109,7 +104,7 @@ mod tests {
     fn test_string_scanner() {
         let tokens: Vec<Token> = scan("\"hello\"").collect();
         assert_eq!(tokens.len(), 2);
-        assert_eq!(tokens[0].kind(), TokenKind::String("hello"));
+        assert_eq!(tokens[0].kind(), TokenKind::String("\"hello\""));
         assert_eq!(tokens[1].kind(), TokenKind::Eof);
     }
 
@@ -120,7 +115,7 @@ mod tests {
         assert_eq!(tokens.len(), 12);
         assert_eq!(tokens[0].kind(), TokenKind::Identifier("a"));
         assert_eq!(tokens[1].kind(), TokenKind::LessEqual);
-        assert_eq!(tokens[2].kind(), TokenKind::Number(1.0));
+        assert_eq!(tokens[2].kind(), TokenKind::Number("1"));
         assert_eq!(tokens[3].kind(), TokenKind::Semicolon);
         assert_eq!(tokens[4].kind(), TokenKind::Var);
         assert_eq!(tokens[5].kind(), TokenKind::Identifier("c"));
@@ -134,18 +129,70 @@ mod tests {
 
     #[test]
     fn test_compiler() {
-        let source = "3 + 2";
+        let source = "3 + 2;";
         let chunk = compile(source).expect("compile failed");
-        assert_eq!(chunk.len(), 6);
+        assert_eq!(chunk.len(), 7);
         assert_eq!(chunk[0], OpCode::Constant as u8);
         assert_eq!(chunk[1], 0);
         assert_eq!(chunk[2], OpCode::Constant as u8);
         assert_eq!(chunk[3], 1);
         assert_eq!(chunk[4], OpCode::Add as u8);
-        assert_eq!(chunk[5], OpCode::Return as u8);
+        assert_eq!(chunk[5], OpCode::Pop as u8);
+        assert_eq!(chunk[6], OpCode::Return as u8);
         let constants = chunk.constants();
         assert_eq!(constants.len(), 2);
         assert_eq!(constants[0], Value::Number(3.0));
+        assert_eq!(constants[1], Value::Number(2.0));
+    }
+
+    #[test]
+    fn test_print_compiler() {
+        let source = "print 3 + 2;";
+        let chunk = compile(source).expect("compile failed");
+        assert_eq!(chunk.len(), 7);
+        assert_eq!(chunk[0], OpCode::Constant as u8);
+        assert_eq!(chunk[1], 0);
+        assert_eq!(chunk[2], OpCode::Constant as u8);
+        assert_eq!(chunk[3], 1);
+        assert_eq!(chunk[4], OpCode::Add as u8);
+        assert_eq!(chunk[5], OpCode::Print as u8);
+        assert_eq!(chunk[6], OpCode::Return as u8);
+        let constants = chunk.constants();
+        assert_eq!(constants.len(), 2);
+        assert_eq!(constants[0], Value::Number(3.0));
+        assert_eq!(constants[1], Value::Number(2.0));
+    }
+
+    #[test]
+    fn test_assigment() {
+        let source = "var a; a = 2; print a;";
+        let tokens: Vec<Token> = scan(source).collect();
+        println!("{:?}", tokens);
+        let chunk = compile(source).expect("compile failed");
+        dissemble(&chunk);
+        assert_eq!(chunk.len(), 16);
+        assert_eq!(chunk[0], OpCode::Constant as u8);
+        assert_eq!(chunk[1], 0);
+        assert_eq!(chunk[2], OpCode::Constant as u8);
+        assert_eq!(chunk[3], 1);
+        assert_eq!(chunk[4], OpCode::DefineGlobal as u8);
+        assert_eq!(chunk[5], 1);
+        assert_eq!(chunk[4], OpCode::Constant as u8);
+        assert_eq!(chunk[5], 1);
+        assert_eq!(chunk[6], OpCode::SetGlobal as u8);
+        assert_eq!(chunk[7], 0);
+        assert_eq!(chunk[8], OpCode::Constant as u8);
+        assert_eq!(chunk[9], 2);
+        assert_eq!(chunk[10], OpCode::SetGlobal as u8);
+        assert_eq!(chunk[11], 0);
+        assert_eq!(chunk[12], OpCode::GetGlobal as u8);
+        assert_eq!(chunk[13], 0);
+        assert_eq!(chunk[14], OpCode::Pop as u8);
+        assert_eq!(chunk[15], OpCode::Return as u8);
+
+        let constants = chunk.constants();
+        assert_eq!(constants.len(), 2);
+        assert_eq!(constants[0], Value::Number(1.0));
         assert_eq!(constants[1], Value::Number(2.0));
     }
 }

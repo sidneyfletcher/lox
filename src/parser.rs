@@ -1,5 +1,4 @@
 use crate::compiler::Compiler;
-use crate::scanner::Scanner;
 use crate::types::CompileError;
 use crate::types::OpCode;
 use crate::types::Precedence;
@@ -10,6 +9,7 @@ use crate::types::Value;
 pub(crate) trait Parser {
     fn expression(&mut self) -> Result<(), CompileError>;
     fn end(&mut self) -> Result<(), CompileError>;
+    fn program(&mut self) -> Result<(), CompileError>;
 }
 
 type ParseFn<'a> = fn(&mut Compiler<'a>, bool) -> Result<(), CompileError>;
@@ -118,7 +118,7 @@ impl<'a> From<&TokenKind<'a>> for ParseRule<'a> {
                 precedence: Precedence::Comparison,
             },
             TokenKind::Identifier(_) => ParseRule {
-                prefix: None,
+                prefix: Some(Compiler::variable),
                 infix: None,
                 precedence: Precedence::None,
             },
@@ -237,6 +237,14 @@ impl<'a> From<&TokenKind<'a>> for ParseRule<'a> {
 }
 
 impl Parser for Compiler<'_> {
+    // program -> declaration* EOF ;
+    fn program(&mut self) -> Result<(), CompileError> {
+        while !self.peek().matches(TokenKind::Eof) {
+            self.declaration()?;
+        }
+        self.end()
+    }
+
     fn expression(&mut self) -> Result<(), CompileError> {
         println!("expression");
         self.parse_precedence(Precedence::Assignment)?;
@@ -248,7 +256,7 @@ impl Parser for Compiler<'_> {
         if token.kind() != &TokenKind::Eof {
             return Err(self.error("Expect end of expression."));
         }
-        // self.compiler.end();
+        self.emit_op(OpCode::Return);
 
         Ok(())
     }
@@ -275,10 +283,11 @@ impl<'a> Compiler<'a> {
         if token.kind() != &TokenKind::Eof {
             return Err(self.error("Expect end of expression."));
         }
-        // self.compiler.end();
+        self.emit_op(OpCode::Return);
         Ok(())
     }
 
+    // consume the current token if it matches kind, otherwise return an error
     pub fn consume(&mut self, kind: TokenKind<'a>, message: &str) -> Result<(), CompileError> {
         if self.peek().matches(kind) {
             self.next();
@@ -288,7 +297,65 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    pub fn statement(&mut self) -> Result<(), CompileError> {
+    // declaration    → classDecl | funDecl | varDecl | statement ;
+    pub fn declaration(&mut self) -> Result<(), CompileError> {
+        match self.peek() {
+            TokenKind::Class => self.class_declaration(),
+            TokenKind::Fun => self.function_declaration(),
+            TokenKind::Var => self.var_declaration(),
+            _ => self.statement(),
+        }
+    }
+
+    // classDecl → "class" IDENTIFIER ( "<" IDENTIFIER )? "{" function* "}" ;
+    fn class_declaration(&mut self) -> Result<(), CompileError> {
+        todo!("class");
+    }
+
+    // funDecl → "fun" function ;
+    fn function_declaration(&mut self) -> Result<(), CompileError> {
+        todo!("function");
+    }
+
+    // varDecl → "var" IDENTIFIER ( "=" expression )? ";" ;
+    fn var_declaration(&mut self) -> Result<(), CompileError> {
+        self.consume(TokenKind::Var, "Expect 'var' keyword.")?;
+
+        let global = self.parse_variable("Expect variable name.")?;
+
+        if self.peek().matches(TokenKind::Equal) {
+            self.next();
+            self.expression()?;
+        } else {
+            self.emit_op(OpCode::Nil);
+        }
+
+        self.consume(TokenKind::Semicolon, "Expect ';' after variable declaration.")?;
+        self.emit_variable(OpCode::DefineGlobal, global);
+        Ok(())
+    }
+
+    fn parse_variable(&mut self, message: &str) -> Result<&'a str, CompileError> {
+        match self.next().kind() {
+            TokenKind::Identifier(name) => Ok(name),
+            _ => Err(self.error(message)),
+        }
+    }
+
+    fn variable(&mut self, can_assign: bool) -> Result<(), CompileError> {
+        let name = self.parse_variable("Expect variable name.")?;
+        if can_assign && self.peek().matches(TokenKind::Equal) {
+            self.next();
+            self.expression()?;
+            self.emit_variable(OpCode::SetGlobal, name);
+        } else {
+            self.emit_variable(OpCode::GetGlobal, name);
+        }
+        Ok(())
+    }
+
+    // statement -> expr_stmt | print_stmt
+    fn statement(&mut self) -> Result<(), CompileError> {
         if self.peek().matches(TokenKind::Print) {
             self.print_statement()
         } else {
@@ -296,6 +363,7 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    // print_stmt -> "print" expression ";"
     pub fn print_statement(&mut self) -> Result<(), CompileError> {
         self.next();
         self.expression()?;
@@ -304,6 +372,7 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
+    // expr_stmt -> expression ";"
     pub fn expression_statement(&mut self) -> Result<(), CompileError> {
         self.expression()?;
         self.consume(TokenKind::Semicolon, "Expect ';' after value.")?;
@@ -311,48 +380,53 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
+    // parse precedence climbing
     fn parse_precedence(&mut self, precedence: Precedence) -> Result<(), CompileError> {
         println!("parse_precedence");
         let can_assign = precedence <= Precedence::Assignment;
-        let mut rule = ParseRule::from(self.peek());
+        let mut rule: ParseRule = self.peek().into();
         let prefix = rule
             .prefix
             .ok_or_else(|| self.error("Expect expression."))?;
         prefix(self, can_assign)?;
-        rule = ParseRule::from(self.peek());
+        rule = self.peek().into();
 
         while precedence <= rule.precedence {
             let infix = rule
                 .infix
                 .ok_or_else(|| self.error("Expect expression."))?;
             infix(self, can_assign)?;
-            rule = ParseRule::from(self.peek());
+            rule = self.peek().into();
         }
 
         Ok(())
     }
 
+    // number -> NUMBER
     fn number<'s>(&mut self, _can_assign: bool) -> Result<(), CompileError> {
         println!("number");
         let token = self.next();
-        if let TokenKind::Number(value) = token.kind() {
-            self.emit_constant(Value::Number(*value));
+        if let TokenKind::Number(literal) = token.kind() {
+            let value = literal.parse::<f64>().expect("Invalid number literal");
+            self.emit_constant(Value::Number(value));
             Ok(())
         } else {
             Err(self.error("Expected number. "))
         }
     }
 
+    // string -> STRING
     fn string<'s>(&mut self, _can_assign: bool) -> Result<(), CompileError> {
         let token = self.next();
         if let TokenKind::String(value) = token.kind() {
-            self.emit_string(value);
+            self.emit_string(&value[1..value.len() - 1]);
             Ok(())
         } else {
             Err(self.error("Expected string."))
         }
     }
 
+    // literal -> "nil" | "true" | "false"
     fn literal<'s>(&mut self, _can_assign: bool) -> Result<(), CompileError> {
         let token = self.next();
         match token.kind() {
@@ -364,15 +438,18 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
+    // grouping -> "(" expression ")"
     fn grouping<'s>(&mut self, _can_assign: bool) -> Result<(), CompileError> {
         println!("grouping");
-        self.next(); // consume '('
+        self.consume(TokenKind::LeftParen, "Expect '('")?;
         self.expression()?;
         self.consume(TokenKind::RightParen, "Expect ')' after expression.")?;
         Ok(())
     }
 
+    // unary -> ("!" | "-") unary | primary
     fn unary(&mut self, _can_assign: bool) -> Result<(), CompileError> {
+        println!("unary");
         let token = self.next();
         self.parse_precedence(Precedence::Unary)?;
         match token.kind() {
@@ -383,6 +460,7 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
+    // binary -> unary (operator unary)*
     fn binary(&mut self, _can_assign: bool) -> Result<(), CompileError> {
         println!("binary");
         let token = self.next();

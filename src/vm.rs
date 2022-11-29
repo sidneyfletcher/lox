@@ -2,9 +2,12 @@ use crate::dis::dissemble_instruction;
 use crate::types::InterpretResult;
 use crate::types::OpCode;
 use crate::types::Value;
+use std::collections::HashMap;
 use std::ops::Index;
-use string_interner::DefaultSymbol;
 use string_interner::StringInterner;
+use string_interner::Symbol;
+use string_interner::backend::StringBackend;
+use string_interner::symbol::SymbolU16;
 
 
 pub fn interpret(chunk: Chunk) -> InterpretResult {
@@ -17,7 +20,8 @@ pub struct Chunk {
     code: Vec<u8>,
     constants: Vec<Value>,
     lines: Vec<usize>,
-    interner: StringInterner,
+    interner: StringInterner<StringBackend<SymbolU16>>,
+    globals: HashMap<SymbolU16, Value>,
 }
 
 impl Chunk {
@@ -26,7 +30,8 @@ impl Chunk {
             code: Vec::new(),
             constants: Vec::new(),
             lines: Vec::new(),
-            interner: StringInterner::default(),
+            interner: StringInterner::new(),
+            globals: HashMap::new(),
         };
     }
 
@@ -45,10 +50,32 @@ impl Chunk {
         self.constants.push(value);
     }
 
+    pub fn write_variable(&mut self, op: OpCode, line: usize) {
+        match op {
+            OpCode::DefineGlobal => self.write_op(OpCode::DefineGlobal, line),
+            OpCode::GetGlobal => self.write_op(OpCode::GetGlobal, line),
+            OpCode::SetGlobal => self.write_op(OpCode::SetGlobal, line),
+            _ => panic!("Invalid variable operation")
+        }
+        self.write((self.constants.len() - 1) as u8, line);
+    }
+
     pub fn get_constant(&self, ip: usize) -> Value {
         return self.constants[self.code[ip] as usize].clone();
     }
 
+    pub fn write_symbol(&mut self, symbol: SymbolU16, line: usize) {
+        let value = symbol.to_usize();
+        self.write((value >> 8).try_into().unwrap(), line);
+        self.write(value as u8, line)
+    }
+
+    pub fn get_symbol(&self, ip: usize) -> SymbolU16 {
+        let value = (self.code[ip] as usize) << 8 | (self.code[ip + 1] as usize);
+        SymbolU16::try_from_usize(value).unwrap()
+    }
+
+    #[allow(dead_code)]
     pub fn constants(&self) -> &Vec<Value> {
         return &self.constants;
     }
@@ -65,11 +92,11 @@ impl Chunk {
         return self.code.len();
     }
 
-    pub fn intern(&mut self, value: &str) -> DefaultSymbol {
+    pub fn intern(&mut self, value: &str) -> SymbolU16 {
         return self.interner.get_or_intern(value);
     }
 
-    pub fn resolve(&self, symbol: DefaultSymbol) -> &str {
+    pub fn resolve(&self, symbol: SymbolU16) -> &str {
         return self.interner.resolve(symbol).unwrap();
     }
 }
@@ -121,7 +148,7 @@ impl VM {
             self.advance();
             match op {
                 OpCode::Return => {
-                    return InterpretResult::Ok(self.pop());
+                    return InterpretResult::Ok;
                 }
                 OpCode::Constant => {
                     let constant = self.chunk.get_constant(self.ip);
@@ -229,9 +256,33 @@ impl VM {
                 OpCode::Pop => {
                     self.pop();
                 }
-                _ => {
-                    println!("Unknown opcode {}", op as u8);
-                    return InterpretResult::RuntimeError;
+                OpCode::DefineGlobal => {
+                    println!("DefineGlobal {}", self.ip);
+                    let symbol = match self.chunk.get_constant(self.ip) {
+                        Value::String(s) => s,
+                        _ => return InterpretResult::RuntimeError,
+                    };
+                    self.advance();
+                    let value = self.pop();
+                    self.chunk.globals.insert(symbol, value);
+                }
+                OpCode::GetGlobal => {
+                    let symbol = match self.chunk.get_constant(self.ip) {
+                        Value::String(s) => s,
+                        _ => return InterpretResult::RuntimeError,
+                    };
+                    self.advance();
+                    let value = self.chunk.globals.get(&symbol).unwrap();
+                    self.push(value.clone());
+                }
+                OpCode::SetGlobal => {
+                    let symbol = match self.chunk.get_constant(self.ip) {
+                        Value::String(s) => s,
+                        _ => return InterpretResult::RuntimeError,
+                    };
+                    self.advance();
+                    let value = self.pop();
+                    self.chunk.globals.insert(symbol, value);
                 }
             }
         }
