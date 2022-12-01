@@ -1,5 +1,9 @@
-use std::{mem, fmt::{Display, Formatter}};
-use string_interner::symbol::SymbolU16;
+use std::{
+    fmt::{Display, Formatter},
+    mem,
+    rc::Rc, ops::Index,
+};
+use std::collections::HashMap;
 
 #[derive(Debug)]
 #[repr(u8)]
@@ -31,22 +35,264 @@ impl From<u8> for OpCode {
     }
 }
 
+#[derive(Debug)]
+pub struct Chunk {
+    code: Vec<u8>,
+    constants: Vec<Value>,
+    lines: Vec<usize>,
+    globals: HashMap<Rc<ObjString>, Value>,
+}
+
+impl Chunk {
+    pub fn new() -> Self {
+        return Chunk {
+            code: Vec::new(),
+            constants: Vec::with_capacity(256),
+            lines: Vec::new(),
+            globals: HashMap::new(),
+        };
+    }
+
+    pub fn write(&mut self, op: u8, line: usize) {
+        self.code.push(op);
+        self.lines.push(line);
+    }
+
+    pub fn write_constant(&mut self, value: Value, line: usize) -> u8 {
+        self.write(OpCode::Constant as u8, line);
+        let index = self.constants.len() as u8;
+        self.write(index, line);
+        self.constants.push(value);
+        index
+    }
+
+    pub fn get_constant(&self, ip: usize) -> &Value {
+        return &self.constants[self.code[ip] as usize];
+    }
+
+    pub fn get_op(&self, index: usize) -> OpCode {
+        return OpCode::from(self.code[index]);
+    }
+
+    pub fn get_line(&self, index: usize) -> usize {
+        return self.lines[index];
+    }
+
+    pub fn len(&self) -> usize {
+        return self.code.len();
+    }
+
+    pub fn dissemble(&self, name: &str) {
+        println!("== {} ==", name);
+        let mut ip = 0;
+        while ip < self.code.len() {
+            ip = self.dissemble_instruction(ip);
+        }
+    }
+
+    pub fn dissemble_instruction(&self, offset: usize) -> usize {
+        let op = self.get_op(offset);
+        let line = self.get_line(offset);
+        if offset > 0 && line == self.get_line(offset - 1) {
+            println!("{:04}    | {:?}", offset, op);
+        } else {
+            println!("{:04} {:04} {:?}", offset, line, op);
+        }
+
+        match op {
+            OpCode::Return => offset + 1,
+            OpCode::Constant => {
+                let value = &self.get_constant(offset + 1);
+                println!("{:04}    | {:?}", offset + 1, value);
+                offset + 2
+            }
+            OpCode::Negate => offset + 1,
+            OpCode::Add => offset + 1,
+            OpCode::Subtract => offset + 1,
+            OpCode::Multiply => offset + 1,
+            OpCode::Divide => offset + 1,
+            OpCode::False => offset + 1,
+            OpCode::True => offset + 1,
+            OpCode::Nil => offset + 1,
+            OpCode::Equal => offset + 1,
+            OpCode::Greater => offset + 1,
+            OpCode::Less => offset + 1,
+            OpCode::Not => offset + 1,
+            OpCode::Print => offset + 1,
+            OpCode::Pop => offset + 1,
+            OpCode::DefineGlobal => {
+                let symbol = self.get_constant(offset + 1);
+                println!("{:04}    | {:?}", offset + 1, symbol);
+                offset + 2
+            }
+            OpCode::GetGlobal => {
+                let symbol = self.get_constant(offset + 1);
+                println!("{:04}    | {:?}", offset + 1, symbol);
+                offset + 2
+            }
+            OpCode::SetGlobal => {
+                let symbol = self.get_constant(offset + 1);
+                println!("{:04}    | {:?}", offset + 1, symbol);
+                offset + 2
+            }
+        }
+    }
+
+    pub fn get_global(&self, name: &ObjString) -> Option<&Value> {
+        return self.globals.get(name);
+    }
+
+    pub fn set_global(&mut self, name: Rc<ObjString>, value: Value) {
+        self.globals.insert(name, value);
+    }
+
+    #[allow(dead_code)]
+    pub fn num_constants(&self) -> usize {
+        return self.constants.len();
+    }
+}
+
+impl Index<usize> for Chunk {
+    type Output = u8;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        return &self.code[index];
+    }
+}
+
+// non-owned string
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ObjString {
+    chars: *const u8,
+    size: u32,
+    hash: u32,
+}
+
+impl ObjString {
+    fn hash_string(chars: *const u8, size: u32) -> u32 {
+        let mut hash = 2166136261u32;
+        for i in 0..size {
+            hash ^= unsafe { *chars.offset(i as isize) } as u32;
+            hash = hash.wrapping_mul(16777619);
+        }
+        return hash;
+    }
+
+    pub fn new(string: &str) -> Self {
+        let chars = string.as_ptr();
+        let size = string.len() as u32;
+        let hash = Self::hash_string(chars, size);
+        Self { chars, size, hash }
+    }
+
+    pub fn hash(&self) -> u32 {
+        self.hash
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.size == 0
+    }
+}
+
+impl From<&str> for ObjString {
+    fn from(string: &str) -> Self {
+        Self::new(string)
+    }
+}
+
+impl From<&ObjString> for &str {
+    fn from(obj_string: &ObjString) -> Self {
+        let chars = unsafe {
+            let slice = std::slice::from_raw_parts(obj_string.chars, obj_string.size as usize);
+            std::str::from_utf8(slice)
+        };
+        return chars.expect("Invalid string");
+    }
+}
+
+impl Display for ObjString {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let str: &str = self.into();
+        write!(f, "{}", str)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
+    String(Rc<ObjString>),
     Number(f64),
-    Symbol(SymbolU16),
-    String(SymbolU16),
-    Bool(bool),
+    False,
+    True,
     Nil,
+}
+
+impl Value {
+    pub fn as_number(&self) -> Result<f64, ()> {
+        self.try_into()
+    }
+
+    pub fn bool(value: bool) -> Self {
+        if value {
+            Self::True
+        } else {
+            Self::False
+        }
+    }
+
+    pub fn as_string(&self) -> Result<Rc<ObjString>, ()> {
+        self.try_into()
+    }
+}
+
+impl From<Value> for bool {
+    fn from(value: Value) -> Self {
+        match value {
+            Value::False => false,
+            Value::True => true,
+            _ => panic!("Cannot convert value to bool"),
+        }
+    }
+}
+
+impl From<bool> for Value {
+    fn from(value: bool) -> Self {
+        if value {
+            Value::True
+        } else {
+            Value::False
+        }
+    }
+}
+
+impl TryFrom<&Value> for f64 {
+    type Error = ();
+
+    fn try_from(value: &Value) -> Result<Self, Self::Error> {
+        match value {
+            Value::Number(number) => Ok(*number),
+            _ => Err(()),
+        }
+    }
+}
+
+impl TryFrom<&Value> for Rc<ObjString> {
+    type Error = ();
+
+    fn try_from(value: &Value) -> Result<Self, Self::Error> {
+        match value {
+            Value::String(string) => Ok(string.clone()),
+            _ => Err(()),
+        }
+    }
 }
 
 impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            Value::Number(n)  => write!(f, "{}", n),
-            Value::Symbol(s) => write!(f, "{:?}", s),
-            Value::String(s) => write!(f, "{:?}", s),
-            Value::Bool(b) => write!(f, "{}", b),
+            Value::Number(n) => write!(f, "{}", n),
+            Value::String(s) => write!(f, "{}", s),
+            Value::False => write!(f, "false"),
+            Value::True => write!(f, "true"),
             Value::Nil => write!(f, "nil"),
         }
     }

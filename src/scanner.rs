@@ -73,8 +73,7 @@ impl<'a> Scanner<'a> {
         let slice = self.slice;
         let start = self.start - 1;
         while self.peek() != '"' && !self.is_at_end() {
-            if self.advance() == '\n' {
-            }
+            if self.advance() == '\n' {}
         }
         if self.is_at_end() {
             return Token::new(TokenKind::UnterminatedString, self.line, start);
@@ -89,7 +88,7 @@ impl<'a> Scanner<'a> {
 
     fn number(&mut self) -> Token<'a> {
         let slice = self.slice;
-        let start = self.start -1;
+        let start = self.start - 1;
         while self.peek().is_digit(10) {
             self.advance();
         }
@@ -209,4 +208,60 @@ impl<'a> Iterator for Scanner<'a> {
         };
         return Some(token);
     }
+}
+
+#[test]
+fn test_scan_tokens() {
+    let tokens: Vec<Token> = scan("var a = 1.2;").collect();
+    assert_eq!(tokens.len(), 6);
+    assert_eq!(tokens[0].kind(), TokenKind::Var);
+    assert_eq!(tokens[1].kind(), TokenKind::Identifier("a"));
+    assert_eq!(tokens[2].kind(), TokenKind::Equal);
+    assert_eq!(tokens[3].kind(), TokenKind::Number("1.2"));
+    assert_eq!(tokens[4].kind(), TokenKind::Semicolon);
+    assert_eq!(tokens[5].kind(), TokenKind::Eof);
+}
+
+#[test]
+fn test_scan_tokens2() {
+    let tokens: Vec<Token> = scan("var a = 1.2; var b = 3.4;").collect();
+    assert_eq!(tokens.len(), 11);
+    assert_eq!(tokens[0].kind(), TokenKind::Var);
+    assert_eq!(tokens[1].kind(), TokenKind::Identifier("a"));
+    assert_eq!(tokens[2].kind(), TokenKind::Equal);
+    assert_eq!(tokens[3].kind(), TokenKind::Number("1.2"));
+    assert_eq!(tokens[4].kind(), TokenKind::Semicolon);
+    assert_eq!(tokens[5].kind(), TokenKind::Var);
+    assert_eq!(tokens[6].kind(), TokenKind::Identifier("b"));
+    assert_eq!(tokens[7].kind(), TokenKind::Equal);
+    assert_eq!(tokens[8].kind(), TokenKind::Number("3.4"));
+    assert_eq!(tokens[9].kind(), TokenKind::Semicolon);
+    assert_eq!(tokens[10].kind(), TokenKind::Eof);
+}
+
+#[test]
+fn test_string_scanner() {
+    let tokens: Vec<Token> = scan("\"hello\"").collect();
+    assert_eq!(tokens.len(), 2);
+    assert_eq!(tokens[0].kind(), TokenKind::String("\"hello\""));
+    assert_eq!(tokens[1].kind(), TokenKind::Eof);
+}
+
+#[test]
+fn test_scan_tokens3() {
+    let tokens: Vec<Token> = scan("a <= 1; var c = a + b;").collect();
+    println!("{:?}", tokens);
+    assert_eq!(tokens.len(), 12);
+    assert_eq!(tokens[0].kind(), TokenKind::Identifier("a"));
+    assert_eq!(tokens[1].kind(), TokenKind::LessEqual);
+    assert_eq!(tokens[2].kind(), TokenKind::Number("1"));
+    assert_eq!(tokens[3].kind(), TokenKind::Semicolon);
+    assert_eq!(tokens[4].kind(), TokenKind::Var);
+    assert_eq!(tokens[5].kind(), TokenKind::Identifier("c"));
+    assert_eq!(tokens[6].kind(), TokenKind::Equal);
+    assert_eq!(tokens[7].kind(), TokenKind::Identifier("a"));
+    assert_eq!(tokens[8].kind(), TokenKind::Plus);
+    assert_eq!(tokens[9].kind(), TokenKind::Identifier("b"));
+    assert_eq!(tokens[10].kind(), TokenKind::Semicolon);
+    assert_eq!(tokens[11].kind(), TokenKind::Eof);
 }
