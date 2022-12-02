@@ -13,7 +13,6 @@ use vm::VM;
 
 use crate::compiler::Compiler;
 use crate::types::InterpretError;
-use crate::types::InterpretResult;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -72,7 +71,14 @@ fn main() {
                     }
                     Err(InterpretError::RuntimeError) => unreachable!("Runtime error in compile"),
                 };
-                vm::interpret(func);
+                match vm.interpret(func) {
+                    Ok(()) => (),
+                    Err(InterpretError::RuntimeError) => {
+                        eprintln!("Runtime error");
+                        break;
+                    }
+                    Err(InterpretError::CompileError { .. }) => unreachable!("Compile error in interpret"),
+                }
             }
         }
         _ => {

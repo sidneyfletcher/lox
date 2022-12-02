@@ -113,19 +113,18 @@ impl Chunk {
         let mut ip = 0;
 
         while ip < self.code.len() {
-            let inst = &self.code[ip];
-            ip = self.dissemble_instruction(inst);
+            ip = self.dissemble_offset(ip);
         }
     }
 
-    pub fn get_offset(&self, instruction: &u8) -> usize {
+    pub fn dissemble_instruction(&self, instruction: &u8) -> usize {
         // theoretically we could use a loop here but the C programmer dies hard
-        unsafe { -self.code.as_ptr().offset_from(instruction) as usize }
+        let offset = unsafe { -self.code.as_ptr().offset_from(instruction) as usize };
+        self.dissemble_offset(offset)
     }
 
-    pub fn dissemble_instruction(&self, instruction: &u8) -> usize {
-        let offset = self.get_offset(instruction);
-        let op = OpCode::from(*instruction);
+    pub fn dissemble_offset(&self, offset: usize) -> usize {
+        let op = self.get_op(offset);
 
         let line = self.get_line(offset);
         if offset > 0 && line == self.get_line(offset - 1) {

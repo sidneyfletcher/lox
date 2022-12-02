@@ -236,6 +236,12 @@ impl<'src> Compiler<'src> {
 
         self.statement()?;
         self.emit_loop(loop_start);
+
+        if let Some(exit_jump) = exit_jump {
+            self.patch_jump(exit_jump);
+            self.emit_pop();
+        }
+
         self.end_scope();
         Ok(())
     }
