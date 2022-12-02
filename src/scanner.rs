@@ -3,25 +3,32 @@ use crate::types::TokenKind;
 use std::str::Chars;
 
 #[allow(dead_code)]
-pub fn scan<'a>(source: &'a str) -> impl Iterator<Item = Token<'a>> + 'a {
+pub fn scan<'src>(source: &'src str) -> impl Iterator<Item = Token<'src>> + 'src {
     return Scanner::new(source);
 }
 
-pub(crate) struct Scanner<'a> {
-    slice: &'a str, // this contains source up to the previous position
-    iterator: Chars<'a>,
-    line: usize,
-    start: usize,
+pub(crate) struct Scanner<'src> {
+    slice: &'src str, // this contains source up to the previous position
+    iterator: Chars<'src>,
+    peeked: Option<Token<'src>>, // support for peeking in parser
+
+    pub line: usize,
+    pub start: usize,
 }
 
-impl<'a> Scanner<'a> {
-    pub(crate) fn new(source: &'a str) -> Scanner<'a> {
+impl<'src> Scanner<'src> {
+    pub(crate) fn new(source: &'src str) -> Scanner<'src> {
         Scanner {
             slice: source,
             iterator: source.chars(),
             line: 1,
             start: 0,
+            peeked: None,
         }
+    }
+
+    pub(crate) fn default() -> Scanner<'src> {
+        Scanner::new("")
     }
 
     fn is_at_end(&mut self) -> bool {
@@ -37,7 +44,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn peek(&mut self) -> char {
+    fn peek_char(&mut self) -> char {
         // create a new iterator that starts at the previous position
         match self.slice.chars().nth(1) {
             Some(c) => return c,
@@ -45,7 +52,15 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn peek_next(&mut self) -> char {
+    fn match_char(&mut self, expected: char) -> bool {
+        if self.peek_char() != expected {
+            return false;
+        }
+        self.advance();
+        return true;
+    }
+
+    fn peek_next_char(&mut self) -> char {
         // create a new iterator that starts at the previous position
         match self.slice.chars().nth(2) {
             Some(c) => return c,
@@ -53,26 +68,18 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn match_char(&mut self, expected: char) -> bool {
-        if self.peek() != expected {
-            return false;
-        }
-        self.advance();
-        return true;
-    }
-
-    fn multi_token(&mut self, kind: TokenKind<'a>, start: usize) -> Token<'a> {
+    fn multi_token(&mut self, kind: TokenKind<'src>, start: usize) -> Token<'src> {
         return Token::new(kind, self.line, start);
     }
 
-    fn token(&self, kind: TokenKind<'a>) -> Token<'a> {
+    fn token(&self, kind: TokenKind<'src>) -> Token<'src> {
         return Token::new(kind, self.line, self.start - 1);
     }
 
-    fn string(&mut self) -> Token<'a> {
+    fn string(&mut self) -> Token<'src> {
         let slice = self.slice;
         let start = self.start - 1;
-        while self.peek() != '"' && !self.is_at_end() {
+        while self.peek_char() != '"' && !self.is_at_end() {
             if self.advance() == '\n' {}
         }
         if self.is_at_end() {
@@ -86,16 +93,16 @@ impl<'a> Scanner<'a> {
         return Token::new(TokenKind::String(value), self.line, start);
     }
 
-    fn number(&mut self) -> Token<'a> {
+    fn number(&mut self) -> Token<'src> {
         let slice = self.slice;
         let start = self.start - 1;
-        while self.peek().is_digit(10) {
+        while self.peek_char().is_digit(10) {
             self.advance();
         }
-        if self.peek() == '.' && self.peek_next().is_digit(10) {
+        if self.peek_char() == '.' && self.peek_next_char().is_digit(10) {
             // Consume the "."
             self.advance();
-            while self.peek().is_digit(10) {
+            while self.peek_char().is_digit(10) {
                 self.advance();
             }
         }
@@ -105,10 +112,10 @@ impl<'a> Scanner<'a> {
         return Token::new(TokenKind::Number(value), self.line, start);
     }
 
-    fn identifier(&mut self) -> Token<'a> {
+    fn identifier(&mut self) -> Token<'src> {
         let slice = self.slice;
         let start = self.start - 1;
-        while self.peek().is_alphanumeric() {
+        while self.peek_char().is_alphanumeric() {
             self.advance();
         }
         let offset = self.start - start;
@@ -135,10 +142,15 @@ impl<'a> Scanner<'a> {
     }
 }
 
-impl<'a> Iterator for Scanner<'a> {
-    type Item = Token<'a>;
+impl<'src> Iterator for Scanner<'src> {
+    type Item = Token<'src>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if self.peeked.is_some() {
+            let token = self.peeked.take();
+            return token;
+        }
+
         if self.is_at_end() {
             return None;
         }
@@ -185,7 +197,8 @@ impl<'a> Iterator for Scanner<'a> {
             '/' => {
                 if self.match_char('/') {
                     // A comment goes until the end of the line.
-                    while self.peek() != '\r' && self.peek() != '\n' && !self.is_at_end() {
+                    while self.peek_char() != '\r' && self.peek_char() != '\n' && !self.is_at_end()
+                    {
                         self.advance();
                     }
                     return self.next();
@@ -207,6 +220,19 @@ impl<'a> Iterator for Scanner<'a> {
             c => self.token(TokenKind::UnexpectedCharacter(c)),
         };
         return Some(token);
+    }
+}
+
+impl<'src> Scanner<'src> {
+    // support for peeking
+    pub fn peek(&mut self) -> Option<&TokenKind<'src>> {
+        if self.peeked.is_none() {
+            self.peeked = Some(self.next()?);
+        }
+        match &self.peeked {
+            Some(token) => Some(&token.kind()),
+            None => None,
+        }
     }
 }
 

@@ -1,75 +1,56 @@
 use crate::compiler::Compiler;
-use crate::scanner::Scanner;
 use crate::types::CompileError;
-use crate::types::OpCode;
+use crate::types::InterpretError;
 use crate::types::Precedence;
 use crate::types::Token;
 use crate::types::TokenKind;
-use crate::types::Value;
+
+type ParserResult = Result<(), InterpretError>;
 
 pub(crate) trait Parser {
-    fn end(&mut self) -> Result<(), CompileError>;
-    fn program(&mut self) -> Result<(), CompileError>;
+    fn program(&mut self) -> ParserResult;
 }
 
 impl Parser for Compiler<'_> {
     // program -> declaration* EOF ;
-    fn program(&mut self) -> Result<(), CompileError> {
+    fn program(&mut self) -> ParserResult {
         while !self.peek().matches(TokenKind::Eof) {
             self.declaration()?;
         }
         self.end()
     }
-
-    fn end(&mut self) -> Result<(), CompileError> {
-        let token = self.next();
-        if token.kind() != &TokenKind::Eof {
-            return Err(self.error("Expect end of expression."));
-        }
-        self.emit_op(OpCode::Return);
-
-        Ok(())
-    }
 }
 
-impl<'a> Compiler<'a> {
-    fn next(&mut self) -> Token<'a> {
-        let token = self.scanner.next().unwrap();
-        println!("token: {:?}", token);
-        self.line = token.line();
-        token
+impl<'src> Compiler<'src> {
+    fn next(&mut self) -> Token<'src> {
+        self.scanner.next().unwrap()
     }
 
-    fn peek(&mut self) -> &TokenKind<'a> {
-        let token = self.scanner.peek().unwrap();
-        &token.kind()
+    fn peek(&mut self) -> &TokenKind<'src> {
+        self.scanner.peek().unwrap()
     }
 
-    fn error(&self, message: &str) -> CompileError {
-        CompileError::ParseError(message.into())
-    }
-
-    pub fn end(&mut self) -> Result<(), CompileError> {
+    pub fn end(&mut self) -> ParserResult {
         let token = self.next();
         if token.kind() != &TokenKind::Eof {
-            return Err(self.error("Expect end of expression."));
+            panic!("Expect end of expression.");
         }
-        self.emit_op(OpCode::Return);
+        self.emit_return();
         Ok(())
     }
 
     // consume the current token if it matches kind, otherwise return an error
-    pub fn consume(&mut self, kind: TokenKind<'a>, message: &str) -> Result<(), CompileError> {
+    pub fn consume(&mut self, kind: TokenKind<'src>, message: CompileError) -> ParserResult {
         if self.peek().matches(kind) {
             self.next();
             Ok(())
         } else {
-            Err(self.error(message))
+            self.error(message)
         }
     }
 
     // declaration    → classDecl | funDecl | varDecl | statement ;
-    pub fn declaration(&mut self) -> Result<(), CompileError> {
+    pub fn declaration(&mut self) -> ParserResult {
         match self.peek() {
             TokenKind::Class => self.class_declaration(),
             TokenKind::Fun => self.function_declaration(),
@@ -79,145 +60,280 @@ impl<'a> Compiler<'a> {
     }
 
     // classDecl → "class" IDENTIFIER ( "<" IDENTIFIER )? "{" function* "}" ;
-    fn class_declaration(&mut self) -> Result<(), CompileError> {
+    fn class_declaration(&mut self) -> ParserResult {
         todo!("class");
     }
 
     // funDecl → "fun" function ;
-    fn function_declaration(&mut self) -> Result<(), CompileError> {
-        todo!("function");
+    fn function_declaration(&mut self) -> ParserResult {
+        // Compiler::function(self, "function");
+        self.begin_scope();
+        self.consume(TokenKind::LeftParen, CompileError::ExpectLeftParen)?;
+        self.consume(TokenKind::RightParen, CompileError::ExpectRightParen)?;
+        self.consume(TokenKind::LeftBrace, CompileError::ExpectLeftBrace)?;
+        self.block()?;
+
+        self.end_scope();
+        Ok(())
     }
 
     // varDecl → "var" IDENTIFIER ( "=" expression )? ";" ;
-    fn var_declaration(&mut self) -> Result<(), CompileError> {
-        self.consume(TokenKind::Var, "Expect 'var' keyword.")?;
+    fn var_declaration(&mut self) -> ParserResult {
+        self.next(); // consume var
 
-        let global = self.parse_variable("Expect variable name.")?;
+        let token = self.next();
+        let name = match token.kind() {
+            TokenKind::Identifier(name) => name,
+            _ => return self.error(CompileError::MissingVariableName),
+        };
 
         if self.peek().matches(TokenKind::Equal) {
             self.next();
             self.expression()?;
         } else {
-            self.emit_op(OpCode::Nil);
+            self.emit_nil();
         }
 
-        self.consume(
-            TokenKind::Semicolon,
-            "Expect ';' after variable declaration.",
-        )?;
+        self.consume(TokenKind::Semicolon, CompileError::ExpectSemicolon)?;
 
-        self.emit_op(OpCode::DefineGlobal);
-        self.emit_ref(global);
+        self.define_variable(name)?;
+        self.mark_initialized();
 
         Ok(())
     }
 
-    fn parse_variable(&mut self, message: &str) -> Result<u8, CompileError> {
-        match self.next().kind() {
-            TokenKind::Identifier(name) => Ok(self.emit_string(name)),
-            _ => Err(self.error(message)),
-        }
-    }
-
-    fn variable(&mut self, can_assign: bool) -> Result<(), CompileError> {
-        let name = self.parse_variable("Expect variable name.")?;
-        if can_assign && self.peek().matches(TokenKind::Equal) {
-            self.next();
-            self.expression()?;
-            self.emit_op(OpCode::SetGlobal);
-            self.emit_ref(name);
-        } else {
-            self.emit_op(OpCode::GetGlobal);
-            self.emit_ref(name);
-        }
-        Ok(())
-    }
-
-    // statement -> expr_stmt | print_stmt
-    fn statement(&mut self) -> Result<(), CompileError> {
+    // statement -> expr_stmt | print_stmt | block | while_stmt | if_stmt | return_stmt ;
+    fn statement(&mut self) -> ParserResult {
         match self.peek() {
             TokenKind::Print => self.print_statement(),
+            TokenKind::LeftBrace => self.block(),
+            TokenKind::If => self.if_statement(),
+            TokenKind::While => self.while_statement(),
+            TokenKind::Return => self.return_statement(),
+            TokenKind::For => self.for_statement(),
             _ => self.expression_statement(),
         }
     }
 
     // print_stmt -> "print" expression ";"
-    pub fn print_statement(&mut self) -> Result<(), CompileError> {
+    pub fn print_statement(&mut self) -> ParserResult {
         self.next(); // consume print
         self.expression()?;
-        self.consume(TokenKind::Semicolon, "Expect ';' after value.")?;
-        self.emit_op(OpCode::Print);
+        self.consume(TokenKind::Semicolon, CompileError::ExpectSemicolon)?;
+        self.emit_print();
         Ok(())
     }
 
     // expr_stmt -> expression ";"
-    pub fn expression_statement(&mut self) -> Result<(), CompileError> {
+    pub fn expression_statement(&mut self) -> ParserResult {
         self.expression()?;
-        self.consume(TokenKind::Semicolon, "Expect ';' after value.")?;
-        self.emit_op(OpCode::Pop);
+        self.consume(TokenKind::Semicolon, CompileError::ExpectSemicolon)?;
+        self.emit_pop();
         Ok(())
     }
 
-    fn expression(&mut self) -> Result<(), CompileError> {
-        println!("expression");
+    // if_stmt -> "if" "(" expression ")" statement ( "else" statement )?
+    pub fn if_statement(&mut self) -> ParserResult {
+        self.next(); // consume if
+        self.consume(TokenKind::LeftParen, CompileError::ExpectLeftParen)?;
+        self.expression()?;
+        self.consume(TokenKind::RightParen, CompileError::ExpectRightParen)?;
+
+        let then_jump = self.emit_jump(true);
+        self.emit_pop();
+        self.statement()?;
+
+        let else_jump = self.emit_jump(false);
+
+        self.patch_jump(then_jump);
+        self.emit_pop();
+
+        if self.peek().matches(TokenKind::Else) {
+            self.next();
+            self.statement()?;
+        }
+
+        self.patch_jump(else_jump);
+
+        Ok(())
+    }
+
+    // block          → "{" declaration* "}" ;
+    fn block(&mut self) -> ParserResult {
+        self.begin_scope();
+        self.next(); // consume {
+        while match self.peek() {
+            TokenKind::RightBrace => false,
+            TokenKind::Eof => false,
+            _ => true,
+        } {
+            self.declaration()?;
+        }
+        self.consume(TokenKind::RightBrace, CompileError::ExpectRightBrace)?;
+        self.end_scope();
+        Ok(())
+    }
+
+    // while_stmt -> "while" "(" expression ")" statement
+    fn while_statement(&mut self) -> ParserResult {
+        self.next(); // consume while
+        let loop_start = self.current_chunk().len();
+        self.consume(TokenKind::LeftParen, CompileError::ExpectLeftParen)?;
+        self.expression()?;
+        self.consume(TokenKind::RightParen, CompileError::ExpectRightParen)?;
+
+        let exit_jump = self.emit_jump(true);
+        self.emit_pop();
+        self.statement()?;
+        self.emit_loop(loop_start);
+
+        self.patch_jump(exit_jump);
+        self.emit_pop();
+        Ok(())
+    }
+
+    // for_stmt -> "for" "(" ( varDecl | expr_stmt | ";" ) expression? ";" expression? ")" statement
+    fn for_statement(&mut self) -> ParserResult {
+        self.begin_scope();
+
+        self.consume(TokenKind::LeftParen, CompileError::ExpectLeftParen)?;
+        match self.peek() {
+            TokenKind::Semicolon => {
+                self.next(); // no initializer
+            }
+            TokenKind::Var => {
+                self.next(); // consume var
+                self.var_declaration()?;
+            }
+            _ => {
+                self.expression_statement()?;
+            }
+        }
+
+        let mut loop_start = self.current_chunk().len();
+        let mut exit_jump = None;
+        if self.peek().matches(TokenKind::Semicolon) {
+            self.next(); // no condition
+        } else {
+            self.expression()?;
+            self.consume(TokenKind::Semicolon, CompileError::ExpectSemicolon)?;
+            exit_jump = Some(self.emit_jump(true));
+            self.emit_pop();
+        }
+
+        if self.peek().matches(TokenKind::RightParen) {
+            self.next(); // no increment
+        } else {
+            let body_jump = self.emit_jump(false);
+            let increment_start = self.current_chunk().len();
+            self.expression()?;
+            self.emit_pop();
+            self.consume(TokenKind::RightParen, CompileError::ExpectRightParen)?;
+            self.emit_loop(loop_start);
+            loop_start = increment_start;
+            self.patch_jump(body_jump);
+        }
+
+        self.statement()?;
+        self.emit_loop(loop_start);
+        self.end_scope();
+        Ok(())
+    }
+
+    fn return_statement(&mut self) -> ParserResult {
+        todo!();
+    }
+
+    fn expression(&mut self) -> ParserResult {
         self.expression_with_precedence(Precedence::Assignment)
     }
 
     // A Pratt parser deals with left recursion by throwing a loop into the recursive descent.
-    // So we parse 1 + 2 * 3 with a loop, checking which one has higher precedence.
-    fn expression_with_precedence(&mut self, precedence: Precedence) -> Result<(), CompileError> {
+    // So we parse 1 + 2 * 3 with an iterative loop, continuing until we hit one with higher precedence.
+    fn expression_with_precedence(&mut self, precedence: Precedence) -> ParserResult {
         let can_assign = precedence <= Precedence::Assignment;
+
         match self.peek() {
             TokenKind::LeftParen => {
-                self.next(); // consume '('
+                self.next(); // consume (
                 self.expression()?;
-                self.consume(TokenKind::RightParen, "Expect ')' after expression.")?;
+                self.consume(TokenKind::RightParen, CompileError::ExpectRightParen)?;
             }
             TokenKind::Minus | TokenKind::Bang => {
-                self.unary(can_assign)?;
+                let token = self.next();
+                self.expression_with_precedence(Precedence::Unary)?;
+                self.emit_unary_op(token.kind());
             }
-            TokenKind::Number(_) => {
-                self.number(can_assign)?;
-            }
-            TokenKind::String(_) => {
-                self.string(can_assign)?;
+            TokenKind::Number(_)
+            | TokenKind::String(_)
+            | TokenKind::True
+            | TokenKind::False
+            | TokenKind::Nil => {
+                let token = self.next();
+                self.emit_literal(token.kind())?;
             }
             TokenKind::Identifier(_) => {
-                self.variable(can_assign)?;
+                let token = self.next();
+                if let TokenKind::Identifier(name) = token.kind() {
+                    if can_assign && self.peek().matches(TokenKind::Equal) {
+                        self.next();
+                        self.expression()?;
+                        self.set_variable(name)?;
+                    } else {
+                        self.get_variable(name)?;
+                    }
+                } else {
+                    unreachable!("identifier token should have identifier kind");
+                }
             }
-            TokenKind::True | TokenKind::False | TokenKind::Nil => {
-                self.literal(can_assign)?;
+            token if token.is_error() => {
+                self.next();
+                return self.error(CompileError::LexicalError);
             }
             _ => {
-                return Err(self.error("Expect expression."));
+                return self.error(CompileError::InvalidExpression);
             }
         }
 
         loop {
-            let (left, _right) = match self.peek() {
-                TokenKind::Plus | TokenKind::Minus => {
-                    self.binary(can_assign)?;
-                    // just use a dummy TokenKind to avoid borrow
-                    self.infix_precedence(&TokenKind::Plus)
-                }
-                TokenKind::Slash | TokenKind::Star => {
-                    self.binary(can_assign)?;
-                    // just use a dummy TokenKind to avoid borrow
-                    self.infix_precedence(&TokenKind::Slash)
-                }
-                TokenKind::EqualEqual
+            let left = match self.peek() {
+                TokenKind::Plus
+                | TokenKind::Minus
+                | TokenKind::Slash
+                | TokenKind::Star
+                | TokenKind::EqualEqual
                 | TokenKind::BangEqual
                 | TokenKind::Greater
                 | TokenKind::GreaterEqual
                 | TokenKind::Less
                 | TokenKind::LessEqual => {
-                    self.comparison(can_assign)?;
-                    // just use a dummy TokenKind to avoid borrow
-                    self.infix_precedence(&TokenKind::EqualEqual)
+                    let token = self.next();
+                    let (_left, right) = self.infix_precedence(token.kind());
+                    self.expression_with_precedence(right)?;
+                    self.emit_binary_op(token.kind());
+                    right
                 }
-                _ => {
-                    break;
+                TokenKind::And => {
+                    let token = self.next();
+                    let (_left, right) = self.infix_precedence(token.kind());
+                    let offset = self.emit_jump(true);
+                    self.emit_pop();
+                    self.expression_with_precedence(right)?;
+                    self.patch_jump(offset);
+                    right
                 }
+                TokenKind::Or => {
+                    let token = self.next();
+                    let (_left, right) = self.infix_precedence(token.kind());
+                    let else_jump = self.emit_jump(true);
+                    let end_jump = self.emit_jump(false);
+                    self.patch_jump(else_jump);
+                    self.emit_pop();
+                    self.expression_with_precedence(right)?;
+                    self.patch_jump(end_jump);
+                    right
+                }
+                _ => Precedence::None,
             };
 
             if left < precedence {
@@ -240,114 +356,50 @@ impl<'a> Compiler<'a> {
             _ => (Precedence::None, Precedence::None),
         }
     }
-
-    // number -> NUMBER
-    fn number<'s>(&mut self, _can_assign: bool) -> Result<(), CompileError> {
-        let token = self.next();
-        if let TokenKind::Number(literal) = token.kind() {
-            let value = literal.parse::<f64>().expect("Invalid number literal");
-            self.emit_constant(Value::Number(value));
-            Ok(())
-        } else {
-            Err(self.error("Expected number. "))
-        }
-    }
-
-    // string -> STRING
-    fn string<'s>(&mut self, _can_assign: bool) -> Result<(), CompileError> {
-        let token = self.next();
-        if let TokenKind::String(value) = token.kind() {
-            self.emit_string(&value[1..value.len() - 1]);
-            Ok(())
-        } else {
-            Err(self.error("Expected string."))
-        }
-    }
-
-    // literal -> "nil" | "true" | "false"
-    fn literal<'s>(&mut self, _can_assign: bool) -> Result<(), CompileError> {
-        let token = self.next();
-        match token.kind() {
-            TokenKind::False => self.emit_op(OpCode::False),
-            TokenKind::Nil => self.emit_op(OpCode::Nil),
-            TokenKind::True => self.emit_op(OpCode::True),
-            _ => return Err(self.error("Expected literal.")),
-        }
-        Ok(())
-    }
-
-    fn unary(&mut self, _can_assign: bool) -> Result<(), CompileError> {
-        let token = self.next();
-        self.expression_with_precedence(Precedence::Unary)?;
-        match token.kind() {
-            TokenKind::Minus => self.emit_op(OpCode::Negate),
-            TokenKind::Bang => self.emit_op(OpCode::Not),
-            _ => return Err(self.error("Expected unary operator.")),
-        }
-        Ok(())
-    }
-
-    fn binary(&mut self, _can_assign: bool) -> Result<(), CompileError> {
-        let token = self.next();
-        let (_left, right) = self.infix_precedence(token.kind());
-        self.expression_with_precedence(right)?;
-        match token.kind() {
-            TokenKind::Plus => self.emit_op(OpCode::Add),
-            TokenKind::Minus => self.emit_op(OpCode::Subtract),
-            TokenKind::Star => self.emit_op(OpCode::Multiply),
-            TokenKind::Slash => self.emit_op(OpCode::Divide),
-            TokenKind::EqualEqual => self.emit_op(OpCode::Equal),
-            TokenKind::BangEqual => {
-                self.emit_op(OpCode::Equal);
-                self.emit_op(OpCode::Not)
-            }
-            TokenKind::Greater => self.emit_op(OpCode::Greater),
-            TokenKind::GreaterEqual => {
-                self.emit_op(OpCode::Less);
-                self.emit_op(OpCode::Not)
-            }
-            TokenKind::Less => self.emit_op(OpCode::Less),
-            TokenKind::LessEqual => {
-                self.emit_op(OpCode::Greater);
-                self.emit_op(OpCode::Not)
-            }
-            _ => return Err(self.error("Expected binary operator.")),
-        }
-        Ok(())
-    }
-
-    fn comparison(&mut self, _can_assign: bool) -> Result<(), CompileError> {
-        let operator = self.next();
-        let (_left, right) = self.infix_precedence(operator.kind());
-        self.expression_with_precedence(right)?;
-        match operator.kind() {
-            TokenKind::EqualEqual => self.emit_op(OpCode::Equal),
-            TokenKind::BangEqual => {
-                self.emit_op(OpCode::Equal);
-                self.emit_op(OpCode::Not);
-            }
-            TokenKind::Greater => self.emit_op(OpCode::Greater),
-            TokenKind::GreaterEqual => {
-                self.emit_op(OpCode::Less);
-                self.emit_op(OpCode::Not);
-            }
-            TokenKind::Less => self.emit_op(OpCode::Less),
-            TokenKind::LessEqual => {
-                self.emit_op(OpCode::Greater);
-                self.emit_op(OpCode::Not);
-            }
-            _ => unreachable!(),
-        }
-        Ok(())
-    }
 }
 
-#[test]
-fn test_expression_parse() {
-    let scanner = Scanner::new("1 + 2 * 3").peekable();
-    let mut compiler = Compiler::new(scanner);
-    compiler.expression().expect("Failed to parse expression.");
-    compiler.end().expect("Failed to end compilation.");
-    // assert_eq!(compiler.chunk.code, vec![OpCode::Constant(0), OpCode::Constant(1), OpCode::Multiply, OpCode::Constant(2), OpCode::Add]);
-    // assert_eq!(chunk.constants, vec![Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)]);
+mod tests {
+    use super::*;
+    use crate::scanner::{self, Scanner};
+    use crate::types::OpCode;
+
+    #[test]
+    fn test_expression_parse() {
+        let scanner = Scanner::new("1 + 2 * 3");
+        let mut compiler = Compiler::with_scanner(scanner);
+        compiler.expression().expect("Failed to parse expression.");
+        compiler.end().expect("Failed to end compilation.");
+        let chunk = compiler.current_chunk();
+        chunk.dissemble("test_expression_parse");
+        assert_eq!(chunk.len(), 9);
+        assert_eq!(chunk[0], OpCode::Constant as u8);
+        assert_eq!(chunk[1], 0); // 1
+        assert_eq!(chunk[2], OpCode::Constant as u8);
+        assert_eq!(chunk[3], 1); // 2
+        assert_eq!(chunk[4], OpCode::Constant as u8);
+        assert_eq!(chunk[5], 2); // 3
+        assert_eq!(chunk[6], OpCode::Multiply as u8);
+        assert_eq!(chunk[7], OpCode::Add as u8);
+        assert_eq!(chunk[8], OpCode::Return as u8);
+    }
+
+    #[test]
+    fn test_expression_parse_with_paren() {
+        let scanner = Scanner::new("(1 + 2) * 3");
+        let mut compiler = Compiler::with_scanner(scanner);
+        compiler.expression().expect("Failed to parse expression.");
+        compiler.end().expect("Failed to end compilation.");
+        let chunk = compiler.current_chunk();
+        chunk.dissemble("test_expression_parse_with_paren");
+        assert_eq!(chunk.len(), 9);
+        assert_eq!(chunk[0], OpCode::Constant as u8);
+        assert_eq!(chunk[1], 0); // 1
+        assert_eq!(chunk[2], OpCode::Constant as u8);
+        assert_eq!(chunk[3], 1); // 2
+        assert_eq!(chunk[4], OpCode::Add as u8);
+        assert_eq!(chunk[5], OpCode::Constant as u8);
+        assert_eq!(chunk[6], 2); // 3
+        assert_eq!(chunk[7], OpCode::Multiply as u8);
+        assert_eq!(chunk[8], OpCode::Return as u8);
+    }
 }

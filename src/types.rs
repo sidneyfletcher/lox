@@ -1,9 +1,11 @@
+use std::collections::HashMap;
+use std::ptr::addr_of;
 use std::{
     fmt::{Display, Formatter},
     mem,
-    rc::Rc, ops::Index,
+    ops::Index,
+    rc::Rc,
 };
-use std::collections::HashMap;
 
 #[derive(Debug)]
 #[repr(u8)]
@@ -27,6 +29,11 @@ pub enum OpCode {
     DefineGlobal,
     GetGlobal,
     SetGlobal,
+    GetLocal,
+    SetLocal,
+    Jump,
+    JumpIfFalse,
+    Loop,
 }
 
 impl From<u8> for OpCode {
@@ -37,10 +44,9 @@ impl From<u8> for OpCode {
 
 #[derive(Debug)]
 pub struct Chunk {
-    code: Vec<u8>,
+    pub code: Vec<u8>,
     constants: Vec<Value>,
     lines: Vec<usize>,
-    globals: HashMap<Rc<ObjString>, Value>,
 }
 
 impl Chunk {
@@ -49,7 +55,6 @@ impl Chunk {
             code: Vec::new(),
             constants: Vec::with_capacity(256),
             lines: Vec::new(),
-            globals: HashMap::new(),
         };
     }
 
@@ -61,17 +66,38 @@ impl Chunk {
     pub fn write_constant(&mut self, value: Value, line: usize) -> u8 {
         self.write(OpCode::Constant as u8, line);
         let index = self.constants.len() as u8;
+        println!("index: {}", index);
         self.write(index, line);
         self.constants.push(value);
         index
     }
 
-    pub fn get_constant(&self, ip: usize) -> &Value {
-        return &self.constants[self.code[ip] as usize];
+    pub fn get_short(&self, ip: usize) -> u16 {
+        let a = self.code[ip] as u16;
+        let b = self.code[ip + 1] as u16;
+        return (a << 8) | b;
+    }
+
+    pub fn emit_short(&mut self, ip: usize, value: u16, line: usize) {
+        if ip == self.len() {
+            self.write((value >> 8) as u8, line);
+            self.write((value & 0xff) as u8, line);
+        } else {
+            self.code[ip] = (value >> 8) as u8;
+            self.code[ip + 1] = (value & 0xff) as u8;
+        }
+    }
+
+    pub fn get_constant(&self, index: usize) -> &Value {
+        return &self.constants[index];
     }
 
     pub fn get_op(&self, index: usize) -> OpCode {
         return OpCode::from(self.code[index]);
+    }
+
+    pub fn get_byte(&self, index: usize) -> u8 {
+        return self.code[index];
     }
 
     pub fn get_line(&self, index: usize) -> usize {
@@ -85,13 +111,22 @@ impl Chunk {
     pub fn dissemble(&self, name: &str) {
         println!("== {} ==", name);
         let mut ip = 0;
+
         while ip < self.code.len() {
-            ip = self.dissemble_instruction(ip);
+            let inst = &self.code[ip];
+            ip = self.dissemble_instruction(inst);
         }
     }
 
-    pub fn dissemble_instruction(&self, offset: usize) -> usize {
-        let op = self.get_op(offset);
+    pub fn get_offset(&self, instruction: &u8) -> usize {
+        // theoretically we could use a loop here but the C programmer dies hard
+        unsafe { -self.code.as_ptr().offset_from(instruction) as usize }
+    }
+
+    pub fn dissemble_instruction(&self, instruction: &u8) -> usize {
+        let offset = self.get_offset(instruction);
+        let op = OpCode::from(*instruction);
+
         let line = self.get_line(offset);
         if offset > 0 && line == self.get_line(offset - 1) {
             println!("{:04}    | {:?}", offset, op);
@@ -102,7 +137,8 @@ impl Chunk {
         match op {
             OpCode::Return => offset + 1,
             OpCode::Constant => {
-                let value = &self.get_constant(offset + 1);
+                let index = self.get_byte(offset + 1) as usize;
+                let value = self.get_constant(index);
                 println!("{:04}    | {:?}", offset + 1, value);
                 offset + 2
             }
@@ -121,29 +157,49 @@ impl Chunk {
             OpCode::Print => offset + 1,
             OpCode::Pop => offset + 1,
             OpCode::DefineGlobal => {
-                let symbol = self.get_constant(offset + 1);
+                let index = self.get_byte(offset + 1) as usize;
+                let symbol = self.get_constant(index);
                 println!("{:04}    | {:?}", offset + 1, symbol);
                 offset + 2
             }
             OpCode::GetGlobal => {
-                let symbol = self.get_constant(offset + 1);
+                let index = self.get_byte(offset + 1) as usize;
+                let symbol = self.get_constant(index);
                 println!("{:04}    | {:?}", offset + 1, symbol);
                 offset + 2
             }
             OpCode::SetGlobal => {
-                let symbol = self.get_constant(offset + 1);
+                let index = self.get_byte(offset + 1) as usize;
+                let symbol = self.get_constant(index);
                 println!("{:04}    | {:?}", offset + 1, symbol);
                 offset + 2
             }
+            OpCode::GetLocal => {
+                let byte = self.get_byte(offset + 1);
+                println!("{:04}    | Stack {:?}", offset + 1, byte);
+                offset + 2
+            }
+            OpCode::SetLocal => {
+                let byte = self.get_byte(offset + 1);
+                println!("{:04}    | Stack {:?}", offset + 1, byte);
+                offset + 2
+            }
+            OpCode::Jump => {
+                let jump = self.get_short(offset + 1) as usize;
+                println!("{:04}    | -> {:?}", offset + 1, offset + 3 + jump);
+                offset + 3
+            }
+            OpCode::JumpIfFalse => {
+                let jump = self.get_short(offset + 1) as usize;
+                println!("{:04}    | -> {:?}", offset + 1, offset + 3 + jump);
+                offset + 3
+            }
+            OpCode::Loop => {
+                let jump = self.get_short(offset + 1) as usize;
+                println!("{:04}    | -> {:?}", offset + 1, offset + 3 - jump);
+                offset + 3
+            }
         }
-    }
-
-    pub fn get_global(&self, name: &ObjString) -> Option<&Value> {
-        return self.globals.get(name);
-    }
-
-    pub fn set_global(&mut self, name: Rc<ObjString>, value: Value) {
-        self.globals.insert(name, value);
     }
 
     #[allow(dead_code)]
@@ -160,66 +216,53 @@ impl Index<usize> for Chunk {
     }
 }
 
-// non-owned string
+pub type ObjString = String;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ObjString {
-    chars: *const u8,
-    size: u32,
-    hash: u32,
+pub enum FunctionType {
+    Function,
+    Method,
+    Initializer,
+    Script,
 }
 
-impl ObjString {
-    fn hash_string(chars: *const u8, size: u32) -> u32 {
-        let mut hash = 2166136261u32;
-        for i in 0..size {
-            hash ^= unsafe { *chars.offset(i as isize) } as u32;
-            hash = hash.wrapping_mul(16777619);
-        }
-        return hash;
-    }
-
-    pub fn new(string: &str) -> Self {
-        let chars = string.as_ptr();
-        let size = string.len() as u32;
-        let hash = Self::hash_string(chars, size);
-        Self { chars, size, hash }
-    }
-
-    pub fn hash(&self) -> u32 {
-        self.hash
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.size == 0
-    }
+#[derive(Debug)]
+pub struct ObjFunction {
+    pub name: ObjString,
+    pub arity: usize,
+    pub chunk: Chunk,
 }
 
-impl From<&str> for ObjString {
-    fn from(string: &str) -> Self {
-        Self::new(string)
-    }
-}
-
-impl From<&ObjString> for &str {
-    fn from(obj_string: &ObjString) -> Self {
-        let chars = unsafe {
-            let slice = std::slice::from_raw_parts(obj_string.chars, obj_string.size as usize);
-            std::str::from_utf8(slice)
+impl ObjFunction {
+    pub fn new(name: ObjString, arity: usize) -> ObjFunction {
+        return ObjFunction {
+            name,
+            arity,
+            chunk: Chunk::new(),
         };
-        return chars.expect("Invalid string");
+    }
+
+    pub fn with_chunk(name: ObjString, arity: usize, chunk: Chunk) -> ObjFunction {
+        return ObjFunction { name, arity, chunk };
     }
 }
 
-impl Display for ObjString {
+impl PartialEq for ObjFunction {
+    fn eq(&self, other: &Self) -> bool {
+        return self.name == other.name && self.arity == other.arity;
+    }
+}
+
+impl Display for ObjFunction {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        let str: &str = self.into();
-        write!(f, "{}", str)
+        write!(f, "<fn {}>", self.name)
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     String(Rc<ObjString>),
+    Function(Rc<ObjFunction>),
     Number(f64),
     False,
     True,
@@ -242,14 +285,31 @@ impl Value {
     pub fn as_string(&self) -> Result<Rc<ObjString>, ()> {
         self.try_into()
     }
+
+    pub fn as_function(&self) -> Result<Rc<ObjFunction>, ()> {
+        match self {
+            Value::Function(f) => Ok(f.clone()),
+            _ => Err(()),
+        }
+    }
+}
+
+impl From<&Value> for bool {
+    fn from(value: &Value) -> Self {
+        match value {
+            Value::False => false,
+            Value::Nil => false,
+            _ => true,
+        }
+    }
 }
 
 impl From<Value> for bool {
     fn from(value: Value) -> Self {
         match value {
             Value::False => false,
-            Value::True => true,
-            _ => panic!("Cannot convert value to bool"),
+            Value::Nil => false,
+            _ => true,
         }
     }
 }
@@ -291,6 +351,7 @@ impl Display for Value {
         match self {
             Value::Number(n) => write!(f, "{}", n),
             Value::String(s) => write!(f, "{}", s),
+            Value::Function(r) => write!(f, "{}", r),
             Value::False => write!(f, "false"),
             Value::True => write!(f, "true"),
             Value::Nil => write!(f, "nil"),
@@ -372,6 +433,10 @@ impl<'a> Token<'a> {
         return &self.kind;
     }
 
+    pub fn start(&self) -> usize {
+        return self.start;
+    }
+
     pub fn len(&self) -> usize {
         return match &self.kind {
             TokenKind::Identifier(s) => s.len(),
@@ -443,25 +508,9 @@ impl<'a> TokenKind<'a> {
             _ => false,
         };
     }
-
-    pub fn precedence(&self) -> Precedence {
-        return match self {
-            TokenKind::EqualEqual => Precedence::Equality,
-            TokenKind::BangEqual => Precedence::Equality,
-            TokenKind::Less => Precedence::Comparison,
-            TokenKind::LessEqual => Precedence::Comparison,
-            TokenKind::Greater => Precedence::Comparison,
-            TokenKind::GreaterEqual => Precedence::Comparison,
-            TokenKind::Plus => Precedence::Term,
-            TokenKind::Minus => Precedence::Term,
-            TokenKind::Slash => Precedence::Factor,
-            TokenKind::Star => Precedence::Factor,
-            _ => Precedence::None,
-        };
-    }
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
 pub enum Precedence {
     None,
     Assignment, // =
@@ -476,34 +525,31 @@ pub enum Precedence {
     Primary,
 }
 
-impl Precedence {
-    pub fn increase(&self) -> Precedence {
-        match self {
-            Precedence::None => Precedence::Assignment,
-            Precedence::Assignment => Precedence::Or,
-            Precedence::Or => Precedence::And,
-            Precedence::And => Precedence::Equality,
-            Precedence::Equality => Precedence::Comparison,
-            Precedence::Comparison => Precedence::Term,
-            Precedence::Term => Precedence::Factor,
-            Precedence::Factor => Precedence::Unary,
-            Precedence::Unary => Precedence::Call,
-            Precedence::Call => Precedence::Primary,
-            Precedence::Primary => Precedence::Primary,
-        }
-    }
-}
-
 #[derive(Debug, PartialEq)]
 pub enum CompileError {
-    ScannerError(TokenKind<'static>),
-    ParseError(String),
+    LexicalError,
+    InvalidLiteral,
+    ExpectSemicolon,
+    InvalidNumber,
+    MissingVariableName,
+    DuplicateVariable,
+    TooManyLocals,
+    InvalidExpression,
+    ExpectLeftParen,
+    ExpectRightParen,
+    ExpectLeftBrace,
+    ExpectRightBrace,
 }
 
 #[derive(Debug, PartialEq)]
 #[allow(dead_code)]
-pub enum InterpretResult {
-    Ok,
-    CompileError(CompileError),
+pub enum InterpretError {
+    CompileError {
+        message: CompileError,
+        line: usize,
+        start: usize,
+    },
     RuntimeError,
 }
+
+pub type InterpretResult = Result<ObjFunction, InterpretError>;
