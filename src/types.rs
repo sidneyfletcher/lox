@@ -1,10 +1,7 @@
-use std::collections::HashMap;
-use std::ptr::addr_of;
 use std::{
-    fmt::{Display, Formatter},
+    fmt::{Display, Formatter, self, Debug},
     mem,
-    ops::Index,
-    rc::Rc,
+    ops::Index, rc::Rc,
 };
 
 #[derive(Debug)]
@@ -34,6 +31,8 @@ pub enum OpCode {
     Jump,
     JumpIfFalse,
     Loop,
+    Call,
+    Closure,
 }
 
 impl From<u8> for OpCode {
@@ -42,11 +41,11 @@ impl From<u8> for OpCode {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Chunk {
     pub code: Vec<u8>,
     constants: Vec<Value>,
-    lines: Vec<usize>,
+    lines: Vec<usize>, // element lines[i] is the number of codes for line i
 }
 
 impl Chunk {
@@ -113,17 +112,11 @@ impl Chunk {
         let mut ip = 0;
 
         while ip < self.code.len() {
-            ip = self.dissemble_offset(ip);
+            ip = self.dissemble_instruction(ip);
         }
     }
 
-    pub fn dissemble_instruction(&self, instruction: &u8) -> usize {
-        // theoretically we could use a loop here but the C programmer dies hard
-        let offset = unsafe { -self.code.as_ptr().offset_from(instruction) as usize };
-        self.dissemble_offset(offset)
-    }
-
-    pub fn dissemble_offset(&self, offset: usize) -> usize {
+    pub fn dissemble_instruction(&self, offset: usize) -> usize {
         let op = self.get_op(offset);
 
         let line = self.get_line(offset);
@@ -198,6 +191,14 @@ impl Chunk {
                 println!("{:04}    | -> {:?}", offset + 1, offset + 3 - jump);
                 offset + 3
             }
+            OpCode::Call => {
+                let arg_count = self.get_byte(offset + 1);
+                println!("{:04}    | {:?}", offset + 1, arg_count);
+                offset + 2
+            }
+            OpCode::Closure => {
+                todo!("Closure dissemble");
+            }
         }
     }
 
@@ -225,7 +226,7 @@ pub enum FunctionType {
     Script,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ObjFunction {
     pub name: ObjString,
     pub arity: usize,
@@ -258,10 +259,62 @@ impl Display for ObjFunction {
     }
 }
 
+pub type NativeFn = fn(arg_count: usize, args: &[Value]) -> Value;
+
+#[derive(Clone)]
+pub struct Native {
+    pub function: NativeFn,
+}
+
+impl Native {
+    pub fn new(function: NativeFn) -> Self {
+        Self { function }
+    }
+}
+
+impl Display for Native {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "<native fn>")
+    }
+}
+
+impl Debug for Native {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "<native fn>")
+    }
+}
+
+impl PartialEq for Native {
+    fn eq(&self, other: &Self) -> bool {
+        self.function as usize == other.function as usize
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Upvalue {
+    pub location: *mut Value,
+    pub closed: Value,
+    pub next: Option<Box<Upvalue>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjClosure {
+    pub function: Rc<ObjFunction>,
+    pub upvalues: Vec<Upvalue>,
+}
+
+impl Display for ObjClosure {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<closure {}>", self.function.name)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     String(Rc<ObjString>),
     Function(Rc<ObjFunction>),
+    NativeFunction(Rc<Native>),
+    Closure(Rc<ObjClosure>),
     Number(f64),
     False,
     True,
@@ -281,13 +334,30 @@ impl Value {
         }
     }
 
-    pub fn as_string(&self) -> Result<Rc<ObjString>, ()> {
-        self.try_into()
+    pub fn as_string(&self) -> Result<&Rc<ObjString>, ()> {
+        match self {
+            Value::String(s) => Ok(s),
+            _ => Err(()),
+        }
     }
 
-    pub fn as_function(&self) -> Result<Rc<ObjFunction>, ()> {
+    pub fn as_function(&self) -> Result<&Rc<ObjFunction>, ()> {
         match self {
-            Value::Function(f) => Ok(f.clone()),
+            Value::Function(f) => Ok(f),
+            _ => Err(()),
+        }
+    }
+
+    pub fn as_native(&self) -> Result<&Rc<Native>, ()> {
+        match self {
+            Value::NativeFunction(f) => Ok(f),
+            _ => Err(()),
+        }
+    }
+
+    pub fn as_closure(&self) -> Result<&Rc<ObjClosure>, ()> {
+        match self {
+            Value::Closure(c) => Ok(c),
             _ => Err(()),
         }
     }
@@ -351,204 +421,11 @@ impl Display for Value {
             Value::Number(n) => write!(f, "{}", n),
             Value::String(s) => write!(f, "{}", s),
             Value::Function(r) => write!(f, "{}", r),
+            Value::NativeFunction(r) => write!(f, "{}", r),
+            Value::Closure(r) => write!(f, "{}", r),
             Value::False => write!(f, "false"),
             Value::True => write!(f, "true"),
             Value::Nil => write!(f, "nil"),
         }
     }
 }
-
-#[derive(Debug, PartialEq)]
-pub struct Token<'a> {
-    kind: TokenKind<'a>,
-    line: usize,
-    start: usize,
-}
-
-#[derive(Debug, PartialEq, Clone)]
-pub enum TokenKind<'a> {
-    // Single-character tokens.
-    LeftParen,
-    RightParen,
-    LeftBrace,
-    RightBrace,
-    Comma,
-    Dot,
-    Minus,
-    Plus,
-    Semicolon,
-    Slash,
-    Star,
-
-    // One or two character tokens.
-    Bang,
-    BangEqual,
-    Equal,
-    EqualEqual,
-    Greater,
-    GreaterEqual,
-    Less,
-    LessEqual,
-
-    // Literals.
-    Identifier(&'a str),
-    String(&'a str),
-    Number(&'a str),
-
-    // Keywords.
-    And,
-    Class,
-    Else,
-    False,
-    Fun,
-    For,
-    If,
-    Nil,
-    Or,
-    Print,
-    Return,
-    Super,
-    This,
-    True,
-    Var,
-    While,
-
-    Eof,
-    UnterminatedString,
-    UnterminatedComment,
-    UnexpectedCharacter(char),
-}
-
-impl<'a> Token<'a> {
-    pub fn new(kind: TokenKind<'a>, line: usize, start: usize) -> Self {
-        return Token { kind, line, start };
-    }
-
-    pub fn line(&self) -> usize {
-        return self.line;
-    }
-
-    pub fn kind(&self) -> &TokenKind<'a> {
-        return &self.kind;
-    }
-
-    pub fn start(&self) -> usize {
-        return self.start;
-    }
-
-    pub fn len(&self) -> usize {
-        return match &self.kind {
-            TokenKind::Identifier(s) => s.len(),
-            TokenKind::String(s) => s.len() + 2,
-            TokenKind::Number(s) => s.len(),
-            TokenKind::And => 3,
-            TokenKind::Class => 5,
-            TokenKind::Else => 4,
-            TokenKind::False => 5,
-            TokenKind::Fun => 3,
-            TokenKind::For => 3,
-            TokenKind::If => 2,
-            TokenKind::Nil => 3,
-            TokenKind::Or => 2,
-            TokenKind::Print => 5,
-            TokenKind::Return => 6,
-            TokenKind::Super => 5,
-            TokenKind::This => 4,
-            TokenKind::True => 4,
-            TokenKind::Var => 3,
-            TokenKind::While => 5,
-            TokenKind::Eof => 0,
-            TokenKind::BangEqual => 2,
-            TokenKind::EqualEqual => 2,
-            TokenKind::GreaterEqual => 2,
-            TokenKind::LessEqual => 2,
-            _ => 1,
-        };
-    }
-}
-
-impl PartialEq<TokenKind<'_>> for &TokenKind<'_> {
-    fn eq(&self, other: &TokenKind<'_>) -> bool {
-        return *self == other;
-    }
-}
-
-impl<'a> TokenKind<'a> {
-    pub fn matches(&self, kind: TokenKind<'a>) -> bool {
-        return mem::discriminant(self) == mem::discriminant(&kind);
-    }
-
-    pub fn is_error(&self) -> bool {
-        return match self {
-            TokenKind::UnexpectedCharacter(_) => true,
-            TokenKind::UnterminatedString => true,
-            TokenKind::UnterminatedComment => true,
-            _ => false,
-        };
-    }
-
-    pub fn is_identifier(&self) -> bool {
-        return match self {
-            TokenKind::Identifier(_) => true,
-            _ => false,
-        };
-    }
-
-    pub fn is_string(&self) -> bool {
-        return match self {
-            TokenKind::String(_) => true,
-            _ => false,
-        };
-    }
-
-    pub fn is_number(&self) -> bool {
-        return match self {
-            TokenKind::Number(_) => true,
-            _ => false,
-        };
-    }
-}
-
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
-pub enum Precedence {
-    None,
-    Assignment, // =
-    Or,         // or
-    And,        // and
-    Equality,   // == !=
-    Comparison, // < > <= >=
-    Term,       // + -
-    Factor,     // * /
-    Unary,      // ! -
-    Call,       // . ()
-    Primary,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum CompileError {
-    LexicalError,
-    InvalidLiteral,
-    ExpectSemicolon,
-    InvalidNumber,
-    MissingVariableName,
-    DuplicateVariable,
-    TooManyLocals,
-    InvalidExpression,
-    ExpectLeftParen,
-    ExpectRightParen,
-    ExpectLeftBrace,
-    ExpectRightBrace,
-}
-
-#[derive(Debug, PartialEq)]
-#[allow(dead_code)]
-pub enum InterpretError {
-    CompileError {
-        message: CompileError,
-        line: usize,
-        start: usize,
-    },
-    RuntimeError,
-}
-
-pub type InterpretResult = Result<ObjFunction, InterpretError>;

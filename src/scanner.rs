@@ -1,5 +1,4 @@
-use crate::types::Token;
-use crate::types::TokenKind;
+use std::mem;
 use std::str::Chars;
 
 #[allow(dead_code)]
@@ -222,6 +221,159 @@ impl<'src> Iterator for Scanner<'src> {
         return Some(token);
     }
 }
+
+
+#[derive(Debug, PartialEq)]
+pub struct Token<'src> {
+    kind: TokenKind<'src>,
+    line: usize,
+    start: usize,
+}
+
+#[derive(Debug, PartialEq, Clone)]
+pub enum TokenKind<'src> {
+    // Single-character tokens.
+    LeftParen,
+    RightParen,
+    LeftBrace,
+    RightBrace,
+    Comma,
+    Dot,
+    Minus,
+    Plus,
+    Semicolon,
+    Slash,
+    Star,
+
+    // One or two character tokens.
+    Bang,
+    BangEqual,
+    Equal,
+    EqualEqual,
+    Greater,
+    GreaterEqual,
+    Less,
+    LessEqual,
+
+    // Literals.
+    Identifier(&'src str),
+    String(&'src str),
+    Number(&'src str),
+
+    // Keywords.
+    And,
+    Class,
+    Else,
+    False,
+    Fun,
+    For,
+    If,
+    Nil,
+    Or,
+    Print,
+    Return,
+    Super,
+    This,
+    True,
+    Var,
+    While,
+
+    Eof,
+    UnterminatedString,
+    UnterminatedComment,
+    UnexpectedCharacter(char),
+}
+
+impl<'src> Token<'src> {
+    pub fn new(kind: TokenKind<'src>, line: usize, start: usize) -> Self {
+        return Token { kind, line, start };
+    }
+
+    pub fn line(&self) -> usize {
+        return self.line;
+    }
+
+    pub fn kind(&self) -> &TokenKind<'src> {
+        return &self.kind;
+    }
+
+    pub fn start(&self) -> usize {
+        return self.start;
+    }
+
+    pub fn len(&self) -> usize {
+        return match &self.kind {
+            TokenKind::Identifier(s) => s.len(),
+            TokenKind::String(s) => s.len() + 2,
+            TokenKind::Number(s) => s.len(),
+            TokenKind::And => 3,
+            TokenKind::Class => 5,
+            TokenKind::Else => 4,
+            TokenKind::False => 5,
+            TokenKind::Fun => 3,
+            TokenKind::For => 3,
+            TokenKind::If => 2,
+            TokenKind::Nil => 3,
+            TokenKind::Or => 2,
+            TokenKind::Print => 5,
+            TokenKind::Return => 6,
+            TokenKind::Super => 5,
+            TokenKind::This => 4,
+            TokenKind::True => 4,
+            TokenKind::Var => 3,
+            TokenKind::While => 5,
+            TokenKind::Eof => 0,
+            TokenKind::BangEqual => 2,
+            TokenKind::EqualEqual => 2,
+            TokenKind::GreaterEqual => 2,
+            TokenKind::LessEqual => 2,
+            _ => 1,
+        };
+    }
+}
+
+impl PartialEq<TokenKind<'_>> for &TokenKind<'_> {
+    fn eq(&self, other: &TokenKind<'_>) -> bool {
+        return *self == other;
+    }
+}
+
+impl<'src> TokenKind<'src> {
+    pub fn matches(&self, kind: TokenKind<'src>) -> bool {
+        return mem::discriminant(self) == mem::discriminant(&kind);
+    }
+
+    pub fn is_error(&self) -> bool {
+        return match self {
+            TokenKind::UnexpectedCharacter(_) => true,
+            TokenKind::UnterminatedString => true,
+            TokenKind::UnterminatedComment => true,
+            _ => false,
+        };
+    }
+
+    pub fn is_identifier(&self) -> bool {
+        return match self {
+            TokenKind::Identifier(_) => true,
+            _ => false,
+        };
+    }
+
+    pub fn is_string(&self) -> bool {
+        return match self {
+            TokenKind::String(_) => true,
+            _ => false,
+        };
+    }
+
+    pub fn is_number(&self) -> bool {
+        return match self {
+            TokenKind::Number(_) => true,
+            _ => false,
+        };
+    }
+}
+
 
 impl<'src> Scanner<'src> {
     // support for peeking

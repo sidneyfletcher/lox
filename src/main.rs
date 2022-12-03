@@ -4,6 +4,7 @@ mod parser;
 mod scanner;
 mod types;
 mod vm;
+mod error;
 
 use std::env;
 use std::io;
@@ -12,7 +13,7 @@ use std::io::prelude::*;
 use vm::VM;
 
 use crate::compiler::Compiler;
-use crate::types::InterpretError;
+use error::InterpretError;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -25,18 +26,13 @@ fn main() {
 
             let func = match compiler::compile(&source) {
                 Ok(func) => func,
-                Err(InterpretError::CompileError {
-                    message,
-                    line,
-                    start,
-                }) => {
+                Err(InterpretError { error, line, start }) => {
                     eprintln!(
                         "Compile error {:?} at line {} column {}",
-                        message, line, start
+                        error, line, start
                     );
                     return;
                 }
-                Err(InterpretError::RuntimeError) => unreachable!("Runtime error in compile"),
             };
             vm::interpret(func).unwrap();
         }
@@ -58,26 +54,19 @@ fn main() {
                 let mut compiler = Compiler::new();
                 let func = match compiler.compile(&line) {
                     Ok(func) => func,
-                    Err(InterpretError::CompileError {
-                        message,
-                        line,
-                        start,
-                    }) => {
+                    Err(InterpretError { error, line, start }) => {
                         eprintln!(
                             "Compile error {:?} at line {} column {}",
-                            message, line, start
+                            error, line, start
                         );
-                        break;
+                        continue;
                     }
-                    Err(InterpretError::RuntimeError) => unreachable!("Runtime error in compile"),
                 };
                 match vm.interpret(func) {
-                    Ok(()) => (),
-                    Err(InterpretError::RuntimeError) => {
-                        eprintln!("Runtime error");
-                        break;
+                    Ok(_) => (),
+                    Err(InterpretError { error, .. }) => {
+                        eprintln!("Runtime error {:?}", error);
                     }
-                    Err(InterpretError::CompileError { .. }) => unreachable!("Compile error in interpret"),
                 }
             }
         }

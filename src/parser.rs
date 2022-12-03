@@ -1,9 +1,8 @@
 use crate::compiler::Compiler;
-use crate::types::CompileError;
-use crate::types::InterpretError;
-use crate::types::Precedence;
-use crate::types::Token;
-use crate::types::TokenKind;
+use crate::error::CompileError;
+use crate::error::InterpretError;
+use crate::scanner::Token;
+use crate::scanner::TokenKind;
 
 type ParserResult = Result<(), InterpretError>;
 
@@ -66,14 +65,51 @@ impl<'src> Compiler<'src> {
 
     // funDecl → "fun" function ;
     fn function_declaration(&mut self) -> ParserResult {
-        // Compiler::function(self, "function");
+        println!("function declaration");
+        if self.peek().matches(TokenKind::Fun) {
+            self.next();
+        }
+
         self.begin_scope();
+        let token = self.next();
+        println!("token: {:?}", token);
+        let name = match token.kind() {
+            TokenKind::Identifier(name) => *name,
+            _ => return self.error(CompileError::MissingVariableName),
+        };
+        self.define_variable(name)?;
+        self.start_frame(name);
         self.consume(TokenKind::LeftParen, CompileError::ExpectLeftParen)?;
+
+        // parameterList
+        let mut arity = 0;
+        if !self.peek().matches(TokenKind::RightParen) {
+            loop {
+                arity += 1;
+                if arity > 255 {
+                    return self.error(CompileError::TooManyArguments);
+                }
+
+                // Compile the parameter's name.
+                let token = self.next();
+                let name = match token.kind() {
+                    TokenKind::Identifier(name) => name,
+                    _ => return self.error(CompileError::MissingVariableName),
+                };
+                self.define_variable(name)?;
+
+                if !self.peek().matches(TokenKind::Comma) {
+                    break;
+                }
+                self.next();
+            }
+        }
         self.consume(TokenKind::RightParen, CompileError::ExpectRightParen)?;
         self.consume(TokenKind::LeftBrace, CompileError::ExpectLeftBrace)?;
         self.block()?;
 
         self.end_scope();
+        self.end_frame(arity);
         Ok(())
     }
 
@@ -110,7 +146,10 @@ impl<'src> Compiler<'src> {
             TokenKind::If => self.if_statement(),
             TokenKind::While => self.while_statement(),
             TokenKind::Return => self.return_statement(),
-            TokenKind::For => self.for_statement(),
+            TokenKind::For => {
+                self.next(); // consume for
+                self.for_statement()
+            }
             _ => self.expression_statement(),
         }
     }
@@ -132,28 +171,38 @@ impl<'src> Compiler<'src> {
         Ok(())
     }
 
+    // TODO: figure out how to better factor this into compiler/parser
     // if_stmt -> "if" "(" expression ")" statement ( "else" statement )?
     pub fn if_statement(&mut self) -> ParserResult {
         self.next(); // consume if
         self.consume(TokenKind::LeftParen, CompileError::ExpectLeftParen)?;
+
+        // condition
         self.expression()?;
         self.consume(TokenKind::RightParen, CompileError::ExpectRightParen)?;
 
-        let then_jump = self.emit_jump(true);
+        // then branch
+        let then_jump = self.start_jump_if_false();
+        // if we don't jump, pop the condition
         self.emit_pop();
+        // compile the then branch
         self.statement()?;
+        // jump over the else branch
+        let else_jump = self.start_jump();
 
-        let else_jump = self.emit_jump(false);
-
-        self.patch_jump(then_jump);
+        // else branch
+        self.end_jump(then_jump);
+        // where we jump if FALSE
         self.emit_pop();
 
+        // compile the else branch
         if self.peek().matches(TokenKind::Else) {
             self.next();
             self.statement()?;
         }
 
-        self.patch_jump(else_jump);
+        // where we jump if TRUE
+        self.end_jump(else_jump);
 
         Ok(())
     }
@@ -177,17 +226,25 @@ impl<'src> Compiler<'src> {
     // while_stmt -> "while" "(" expression ")" statement
     fn while_statement(&mut self) -> ParserResult {
         self.next(); // consume while
-        let loop_start = self.current_chunk().len();
+
+        // condition
+        let condition = self.current_chunk().len();
         self.consume(TokenKind::LeftParen, CompileError::ExpectLeftParen)?;
         self.expression()?;
         self.consume(TokenKind::RightParen, CompileError::ExpectRightParen)?;
 
-        let exit_jump = self.emit_jump(true);
+        // jump out of the loop if the condition is false
+        let exit_jump = self.start_jump_if_false();
+        // pop the condition
         self.emit_pop();
+        // compile the body
         self.statement()?;
-        self.emit_loop(loop_start);
+        // jump back to the condition
+        self.emit_loop(condition);
 
-        self.patch_jump(exit_jump);
+        // where we jump if FALSE
+        self.end_jump(exit_jump);
+        // pop the condition
         self.emit_pop();
         Ok(())
     }
@@ -196,6 +253,7 @@ impl<'src> Compiler<'src> {
     fn for_statement(&mut self) -> ParserResult {
         self.begin_scope();
 
+        // initializer
         self.consume(TokenKind::LeftParen, CompileError::ExpectLeftParen)?;
         match self.peek() {
             TokenKind::Semicolon => {
@@ -210,35 +268,37 @@ impl<'src> Compiler<'src> {
             }
         }
 
-        let mut loop_start = self.current_chunk().len();
-        let mut exit_jump = None;
-        if self.peek().matches(TokenKind::Semicolon) {
+        // condition
+        let mut condition = self.current_chunk().len();
+        let exit_jump = if self.peek().matches(TokenKind::Semicolon) {
             self.next(); // no condition
+            None
         } else {
             self.expression()?;
             self.consume(TokenKind::Semicolon, CompileError::ExpectSemicolon)?;
-            exit_jump = Some(self.emit_jump(true));
+            let exit_jump = self.start_jump_if_false();
             self.emit_pop();
-        }
+            Some(exit_jump)
+        };
 
         if self.peek().matches(TokenKind::RightParen) {
             self.next(); // no increment
         } else {
-            let body_jump = self.emit_jump(false);
+            let body_jump = self.start_jump();
             let increment_start = self.current_chunk().len();
             self.expression()?;
             self.emit_pop();
             self.consume(TokenKind::RightParen, CompileError::ExpectRightParen)?;
-            self.emit_loop(loop_start);
-            loop_start = increment_start;
-            self.patch_jump(body_jump);
+            self.emit_loop(condition);
+            condition = increment_start;
+            self.end_jump(body_jump);
         }
 
         self.statement()?;
-        self.emit_loop(loop_start);
+        self.emit_loop(condition);
 
         if let Some(exit_jump) = exit_jump {
-            self.patch_jump(exit_jump);
+            self.end_jump(exit_jump);
             self.emit_pop();
         }
 
@@ -246,8 +306,37 @@ impl<'src> Compiler<'src> {
         Ok(())
     }
 
+    fn argument_list(&mut self) -> ParserResult {
+        let mut arg_count = 0;
+        if !self.peek().matches(TokenKind::RightParen) {
+            loop {
+                self.expression()?;
+                if arg_count == 255 {
+                    return self.error(CompileError::TooManyArguments);
+                }
+                arg_count += 1;
+                if !self.peek().matches(TokenKind::Comma) {
+                    break;
+                }
+                self.next(); // consume comma
+            }
+        }
+        self.consume(TokenKind::RightParen, CompileError::ExpectRightParen)?;
+        self.emit_call(arg_count);
+        Ok(())
+    }
+
     fn return_statement(&mut self) -> ParserResult {
-        todo!();
+        self.next(); // consume return
+        if self.peek().matches(TokenKind::Semicolon) {
+            self.emit_nil();
+            self.emit_return();
+        } else {
+            self.expression()?;
+            self.consume(TokenKind::Semicolon, CompileError::ExpectSemicolon)?;
+            self.emit_return();
+        }
+        Ok(())
     }
 
     fn expression(&mut self) -> ParserResult {
@@ -322,22 +411,28 @@ impl<'src> Compiler<'src> {
                 TokenKind::And => {
                     let token = self.next();
                     let (_left, right) = self.infix_precedence(token.kind());
-                    let offset = self.emit_jump(true);
+                    let offset = self.start_jump_if_false();
                     self.emit_pop();
                     self.expression_with_precedence(right)?;
-                    self.patch_jump(offset);
+                    self.end_jump(offset);
                     right
                 }
                 TokenKind::Or => {
                     let token = self.next();
                     let (_left, right) = self.infix_precedence(token.kind());
-                    let else_jump = self.emit_jump(true);
-                    let end_jump = self.emit_jump(false);
-                    self.patch_jump(else_jump);
+                    let else_jump = self.start_jump_if_false();
+                    let end_jump = self.start_jump();
+                    self.end_jump(else_jump);
                     self.emit_pop();
                     self.expression_with_precedence(right)?;
-                    self.patch_jump(end_jump);
+                    self.end_jump(end_jump);
                     right
+                }
+                TokenKind::LeftParen => {
+                    self.next(); // consume (
+                    self.argument_list()?;
+                    self.consume(TokenKind::RightParen, CompileError::ExpectRightParen)?;
+                    Precedence::Call
                 }
                 _ => Precedence::None,
             };
@@ -362,6 +457,21 @@ impl<'src> Compiler<'src> {
             _ => (Precedence::None, Precedence::None),
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+pub enum Precedence {
+    None,
+    Assignment, // =
+    Or,         // or
+    And,        // and
+    Equality,   // == !=
+    Comparison, // < > <= >=
+    Term,       // + -
+    Factor,     // * /
+    Unary,      // ! -
+    Call,       // . ()
+    Primary,
 }
 
 mod tests {
@@ -407,5 +517,28 @@ mod tests {
         assert_eq!(chunk[6], 2); // 3
         assert_eq!(chunk[7], OpCode::Multiply as u8);
         assert_eq!(chunk[8], OpCode::Return as u8);
+    }
+
+    #[test]
+    fn test_function_decl() {
+        let scanner = Scanner::new("fun foo() { return 1; }");
+        let mut compiler = Compiler::with_scanner(scanner);
+        compiler
+            .declaration()
+            .expect("Failed to parse declaration.");
+        compiler.end().expect("Failed to end compilation.");
+        let chunk = compiler.current_chunk();
+        chunk.dissemble("test_function_decl");
+        assert_eq!(chunk.len(), 4);
+        // assert_eq!(chunk[0], OpCode::Constant as u8);
+        // assert_eq!(chunk[1], 0); // 1
+        // assert_eq!(chunk[2], OpCode::Return as u8);
+        // assert_eq!(chunk[3], OpCode::Constant as u8);
+        // assert_eq!(chunk[4], 1); // 0
+        // assert_eq!(chunk[5], OpCode::Constant as u8);
+        // assert_eq!(chunk[6], 2); // 1
+        // assert_eq!(chunk[7], OpCode::Closure as u8);
+        // assert_eq!(chunk[8], 0); // 0
+        // assert_eq!(chunk[9], OpCode::Return as u8);
     }
 }
