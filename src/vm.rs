@@ -10,6 +10,7 @@ use crate::error::InterpretResult;
 use crate::error::LoxError;
 use crate::types::Native;
 use crate::types::NativeFn;
+use crate::types::ObjClosure;
 use crate::types::ObjFunction;
 use crate::types::ObjString;
 use crate::types::OpCode;
@@ -47,8 +48,8 @@ impl CallFrame {
         self.next().map(OpCode::from)
     }
 
-    fn get_constant(&self, index: usize) -> Value {
-        self.func.chunk.get_constant(self.slot + index).clone()
+    fn get_constant(&self, index: usize) -> &Value {
+        self.func.chunk.get_constant(self.slot + index)
     }
 
     fn next_short(&mut self) -> Option<u16> {
@@ -102,11 +103,15 @@ impl VM {
         self.stack.push(value);
     }
 
-    fn pop(&mut self) -> Value {
-        self.stack.pop().unwrap()
+    fn pop(&mut self) -> () {
+        self.stack.pop(); // Note: we don't return the value
     }
 
-    fn peek(&self, distance: usize) -> &Value {
+    fn peek(&self) -> &Value {
+        &self.stack[self.stack.len() - 1]
+    }
+
+    fn peek_nth(&self, distance: usize) -> &Value {
         &self.stack[self.stack.len() - 1 - distance]
     }
 
@@ -114,13 +119,15 @@ impl VM {
         self.globals.get(name)
     }
 
-    pub fn set_global(&mut self, name: Rc<ObjString>, value: Value) {
-        self.globals.insert(name, value);
+    pub fn set_global(&mut self, name: Rc<ObjString>) {
+        let value = self.peek();
+        self.globals.insert(name, value.clone());
     }
 
     pub fn define_native(&mut self, name: &str, func: NativeFn) {
         let value = Value::NativeFunction(self.alloc_ptr(Native{function: func}));
-        self.globals.insert(self.alloc_ptr(ObjString::from(name)), value);
+        let name = self.alloc_ptr(self.alloc_string(name));
+        self.globals.insert(name, value);
     }
 
     pub fn native_clock(_arg_count: usize, _args: &[Value]) -> Value {
@@ -142,7 +149,7 @@ impl VM {
         return &self.stack[slot + local];
     }
 
-    pub fn set_local(&mut self, local: usize, slot: usize, value: Value) {
+    pub fn set_local(&mut self, local: usize, slot: usize, value: Value) ->() {
         self.stack[slot + local] = value;
     }
 
@@ -175,69 +182,83 @@ impl VM {
                 OpCode::Constant => {
                     let index = frame.next().unwrap() as usize;
                     println!("index: {}", index);
-                    let constant = frame.chunk().get_constant(index).clone();
-                    self.push(constant);
+                    let constant = frame.chunk().get_constant(index);
+                    self.push(constant.clone());
                 }
                 OpCode::Negate => {
-                    let value = self.pop();
+                    let value = self.peek();
                     if let Ok(n) = value.as_number() {
                         self.push(Value::Number(-n));
+                        self.pop();
                     } else {
                         self.error(LoxError::TypeError)?;
                     }
                 }
                 OpCode::Add => {
-                    let b = self.pop();
-                    let a = self.pop();
+                    let b = self.peek();
+                    let a = self.peek();
                     if let (Ok(n1), Ok(n2)) = (a.as_number(), b.as_number()) {
                         self.push(Value::Number(n1 + n2));
+                        self.pop();
+                        self.pop();
                     } else if let (Ok(s1), Ok(s2)) = (a.as_string(), b.as_string()) {
-                        let mut s = (**s1).clone();
-                        s.push_str(&s2);
+                        let mut s = self.alloc_string_capacity(s1.len() + s2.len());
+                        s.push_str(s1);
+                        s.push_str(s2);
                         self.push(Value::String(self.alloc_ptr(s)));
+                        self.pop();
+                        self.pop();
                     } else {
                         self.error(LoxError::TypeError)?;
                     }
                 }
                 OpCode::Subtract => {
-                    let b = self.pop();
-                    let a = self.pop();
+                    let a = self.peek();
+                    let b = self.peek();
                     if let (Ok(n1), Ok(n2)) = (a.as_number(), b.as_number()) {
                         self.push(Value::Number(n1 - n2));
+                        self.pop();
+                        self.pop();
                     } else {
                         self.error(LoxError::TypeError)?;
                     }
                 }
                 OpCode::Multiply => {
-                    let b = self.pop();
-                    let a = self.pop();
+                    let a = self.peek();
+                    let b = self.peek();
                     if let (Ok(n1), Ok(n2)) = (a.as_number(), b.as_number()) {
                         self.push(Value::Number(n1 * n2));
+                        self.pop();
+                        self.pop();
                     } else {
                         self.error(LoxError::TypeError)?;
                     }
                 }
                 OpCode::Divide => {
-                    let b = self.pop();
-                    let a = self.pop();
+                    let b = self.peek();
+                    let a = self.peek();
                     if let (Ok(n1), Ok(n2)) = (a.as_number(), b.as_number()) {
                         self.push(Value::Number(n1 / n2));
+                        self.pop();
+                        self.pop();
                     } else {
                         self.error(LoxError::TypeError)?;
                     }
                 }
                 OpCode::Return => {
-                    let value = self.pop();
+                    let value = self.peek();
                     println!("{}", value);
 
                     if self.frames.is_empty() {
                         self.pop();
+                        self.pop();
                         assert!(self.stack.is_empty());
                         return Ok(Value::Nil);
                     } else {
+                        self.push(value.clone());
                         self.stack.truncate(frame.slot);
                         frame = self.frames.pop().unwrap();
-                        self.push(value);
+                        self.pop();
                     }
                 }
                 OpCode::Nil => {
@@ -250,35 +271,40 @@ impl VM {
                     self.push(Value::False);
                 }
                 OpCode::Not => {
-                    let value: bool = self.pop().into();
+                    let value: bool = self.peek().into();
                     self.push(Value::bool(!value));
                 }
                 OpCode::Equal => {
-                    let b = self.pop();
-                    let a = self.pop();
+                    let b = self.peek();
+                    let a = self.peek();
                     self.push(Value::bool(a == b));
                 }
                 OpCode::Greater => {
-                    let b = self.pop();
-                    let a = self.pop();
+                    let b = self.peek();
+                    let a = self.peek();
                     if let (Ok(n1), Ok(n2)) = (a.as_number(), b.as_number()) {
                         self.push(Value::bool(n1 > n2));
+                        self.pop();
+                        self.pop();
                     } else {
                         return self.error(LoxError::RuntimeError);
                     }
                 }
                 OpCode::Less => {
-                    let b = self.pop();
-                    let a = self.pop();
+                    let b = self.peek();
+                    let a = self.peek();
                     if let (Ok(n1), Ok(n2)) = (a.as_number(), b.as_number()) {
                         self.push(Value::bool(n1 < n2));
+                        self.pop();
+                        self.pop();
                     } else {
                         self.error(LoxError::TypeError)?;
                     }
                 }
                 OpCode::Print => {
-                    let value = self.pop();
+                    let value = self.peek();
                     println!("{}", value);
+                    self.pop();
                 }
                 OpCode::Pop => {
                     self.pop();
@@ -290,8 +316,8 @@ impl VM {
                         .get_constant(index)
                         .as_string()
                         .expect("Expected string").clone();
-                    let value = self.pop();
-                    self.set_global(name, value);
+                    self.set_global(name);
+                    self.pop();
                 }
                 OpCode::GetGlobal => {
                     let index = frame.next().unwrap() as usize;
@@ -308,18 +334,20 @@ impl VM {
                         .get_constant(index)
                         .as_string()
                         .expect("Expected string").clone();
-                    let value = self.pop();
-                    self.set_global(name, value);
+                    self.set_global(name);
+                    self.pop()
                 }
                 OpCode::GetLocal => {
                     let index = frame.next().unwrap() as usize;
                     let value = self.get_local(0, index);
                     self.push(value.clone());
+                    self.pop();
                 }
                 OpCode::SetLocal => {
                     let index = frame.next().unwrap() as usize;
-                    let value = self.pop();
-                    self.set_local(index, 0, value);
+                    let value = self.peek();
+                    self.set_local(index, 0, value.clone());
+                    self.pop();
                 }
                 OpCode::Jump => {
                     let offset = frame.next_short().unwrap() as usize;
@@ -327,7 +355,7 @@ impl VM {
                 }
                 OpCode::JumpIfFalse => {
                     let offset = frame.next_short().unwrap() as usize;
-                    let value: bool = self.peek(0).into();
+                    let value: bool = self.peek().into();
                     if !value {
                         frame.nth(offset);
                     }
@@ -338,9 +366,10 @@ impl VM {
                 }
                 OpCode::Call => {
                     let arg_count = frame.next().unwrap() as usize;
-                    let value = self.peek(arg_count);
+                    let value = self.peek_nth(arg_count);
                     let offset = self.stack.len() - arg_count;
-                    let new_frame  = if let Ok(func) = value.as_function() {
+                    let new_frame  = if let Ok(closure) = value.as_closure() {
+                        let func = &closure.function;
                         let arity = func.arity;
                         if arg_count != arity {
                             return self.error(LoxError::ArityError);
@@ -355,8 +384,23 @@ impl VM {
                     self.frames.push(frame);
                     frame = new_frame;
                 }
-                OpCode::Closure => todo!("Closure"),
-                _ => todo!("Opcode: {:?}", instruction),
+                OpCode::Closure => {
+                    let index = frame.next().unwrap() as usize;
+                    let value = frame.get_constant(index);
+                    let func = value.as_function().unwrap();
+                    let mut closure = ObjClosure::new(func.clone());
+                    // for _ in 0..func.upvalues.len() {
+                    //     let is_local = frame.next().unwrap() != 0;
+                    //     let index = frame.next().unwrap() as usize;
+                    //     let upvalue = if is_local {
+                    //         self.capture_upvalue(index)
+                    //     } else {
+                    //         self.get_upvalue(index)
+                    //     };
+                    //     closure.upvalues.push(upvalue);
+                    // }
+                    self.push(Value::Closure(self.alloc_ptr(closure)));
+                }
             }
         }
     }
@@ -377,9 +421,10 @@ mod tests {
         chunk.write(OpCode::Divide as u8, 1);
         chunk.write(OpCode::Return as u8, 1);
 
-        let func = ObjFunction::with_chunk("".into(), 0, chunk);
         
         let mut vm = VM::new();
+        let name = vm.alloc_ptr(vm.alloc_string(""));
+        let func = ObjFunction::with_chunk(name, 0,chunk);
         let value = Value::Function(vm.alloc_ptr(func));
         let result = vm.interpret(value).unwrap();
         // assert_eq!(result, InterpretResult::Ok);

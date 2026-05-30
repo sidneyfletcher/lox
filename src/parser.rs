@@ -8,6 +8,9 @@ type ParserResult = Result<(), InterpretError>;
 
 pub(crate) trait Parser {
     fn program(&mut self) -> ParserResult;
+    fn declaration(&mut self) -> ParserResult;
+    fn statement(&mut self) -> ParserResult;
+    fn expression(&mut self) -> ParserResult;
 }
 
 impl Parser for Compiler<'_> {
@@ -17,6 +20,33 @@ impl Parser for Compiler<'_> {
             self.declaration()?;
         }
         self.end()
+    }
+
+    // declaration    → classDecl | funDecl | varDecl | statement ;
+    fn declaration(&mut self) -> ParserResult {
+        match self.peek() {
+            TokenKind::Class => self.class_declaration(),
+            TokenKind::Fun => self.function_declaration(),
+            TokenKind::Var => self.var_declaration(),
+            _ => self.statement(),
+        }
+    }
+
+    // statement -> expr_stmt | print_stmt | block | while_stmt | if_stmt | return_stmt ;
+    fn statement(&mut self) -> ParserResult {
+        match self.peek() {
+            TokenKind::Print => self.print_statement(),
+            TokenKind::LeftBrace => self.block(),
+            TokenKind::If => self.if_statement(),
+            TokenKind::While => self.while_statement(),
+            TokenKind::Return => self.return_statement(),
+            TokenKind::For => self.for_statement(),
+            _ => self.expression_statement(),
+        }
+    }
+
+    fn expression(&mut self) -> ParserResult {
+        self.expression_with_precedence(Precedence::Assignment)
     }
 }
 
@@ -45,16 +75,6 @@ impl<'src> Compiler<'src> {
             Ok(())
         } else {
             self.error(message)
-        }
-    }
-
-    // declaration    → classDecl | funDecl | varDecl | statement ;
-    pub fn declaration(&mut self) -> ParserResult {
-        match self.peek() {
-            TokenKind::Class => self.class_declaration(),
-            TokenKind::Fun => self.function_declaration(),
-            TokenKind::Var => self.var_declaration(),
-            _ => self.statement(),
         }
     }
 
@@ -136,22 +156,6 @@ impl<'src> Compiler<'src> {
         self.mark_initialized();
 
         Ok(())
-    }
-
-    // statement -> expr_stmt | print_stmt | block | while_stmt | if_stmt | return_stmt ;
-    fn statement(&mut self) -> ParserResult {
-        match self.peek() {
-            TokenKind::Print => self.print_statement(),
-            TokenKind::LeftBrace => self.block(),
-            TokenKind::If => self.if_statement(),
-            TokenKind::While => self.while_statement(),
-            TokenKind::Return => self.return_statement(),
-            TokenKind::For => {
-                self.next(); // consume for
-                self.for_statement()
-            }
-            _ => self.expression_statement(),
-        }
     }
 
     // print_stmt -> "print" expression ";"
@@ -337,10 +341,6 @@ impl<'src> Compiler<'src> {
             self.emit_return();
         }
         Ok(())
-    }
-
-    fn expression(&mut self) -> ParserResult {
-        self.expression_with_precedence(Precedence::Assignment)
     }
 
     // A Pratt parser deals with left recursion by throwing a loop into the recursive descent.

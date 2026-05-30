@@ -1,7 +1,7 @@
 use std::{
     fmt::{Display, Formatter, self, Debug},
     mem,
-    ops::Index, rc::Rc,
+    ops::{Index, Deref}, rc::Rc, hash::Hasher, hash::Hash,
 };
 
 #[derive(Debug)]
@@ -37,6 +37,7 @@ pub enum OpCode {
 
 impl From<u8> for OpCode {
     fn from(byte: u8) -> Self {
+        debug_assert!(byte <= OpCode::Closure as u8);
         return unsafe { mem::transmute(byte) };
     }
 }
@@ -216,7 +217,63 @@ impl Index<usize> for Chunk {
     }
 }
 
-pub type ObjString = String;
+pub struct ObjString {
+    vec: Vec<u8>,
+}
+
+impl ObjString {
+    pub fn new(vec: Vec<u8>) -> ObjString {
+        return ObjString { vec };
+    }
+
+    pub fn new_with_capacity(capacity: usize) -> ObjString {
+        return ObjString {
+            vec: Vec::with_capacity(capacity),
+        };
+    }
+
+    pub fn as_str(&self) -> &str {
+        return unsafe {std::str::from_utf8_unchecked(&self.vec) };
+    }
+
+    pub fn push_str(&mut self, s: &str){
+        self.vec.extend_from_slice(s.as_bytes());
+    }
+}
+
+impl Deref for ObjString {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for ObjString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
+impl PartialEq for ObjString {
+    fn eq(&self, other: &Self) -> bool {
+        return self.as_str() == other.as_str();
+    }
+}
+
+impl Debug for ObjString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
+impl Eq for ObjString {}
+
+impl Hash for ObjString {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FunctionType {
@@ -228,13 +285,13 @@ pub enum FunctionType {
 
 #[derive(Debug, Clone)]
 pub struct ObjFunction {
-    pub name: ObjString,
+    pub name: Rc<ObjString>,
     pub arity: usize,
     pub chunk: Chunk,
 }
 
 impl ObjFunction {
-    pub fn new(name: ObjString, arity: usize) -> ObjFunction {
+    pub fn new(name: Rc<ObjString>, arity: usize) -> ObjFunction {
         return ObjFunction {
             name,
             arity,
@@ -242,7 +299,7 @@ impl ObjFunction {
         };
     }
 
-    pub fn with_chunk(name: ObjString, arity: usize, chunk: Chunk) -> ObjFunction {
+    pub fn with_chunk(name: Rc<ObjString>, arity: usize, chunk: Chunk) -> ObjFunction {
         return ObjFunction { name, arity, chunk };
     }
 }
@@ -303,6 +360,31 @@ pub struct ObjClosure {
     pub upvalues: Vec<Upvalue>,
 }
 
+impl ObjClosure {
+    pub fn new(function: Rc<ObjFunction>) -> ObjClosure {
+        return ObjClosure {
+            function,
+            upvalues: Vec::new(),
+        };
+    }
+
+    pub fn with_upvalues(function: Rc<ObjFunction>, upvalues: Vec<Upvalue>) -> ObjClosure {
+        return ObjClosure { function, upvalues };
+    }
+
+    pub fn get_upvalue(&self, index: usize) -> Option<&Upvalue> {
+        return self.upvalues.get(index);
+    }
+
+    pub fn get_upvalue_mut(&mut self, index: usize) -> Option<&mut Upvalue> {
+        return self.upvalues.get_mut(index);
+    }
+
+    pub fn add_upvalue(&mut self, upvalue: Upvalue) {
+        self.upvalues.push(upvalue);
+    }
+}
+
 impl Display for ObjClosure {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "<closure {}>", self.function.name)
@@ -322,8 +404,11 @@ pub enum Value {
 }
 
 impl Value {
-    pub fn as_number(&self) -> Result<f64, ()> {
-        self.try_into()
+    pub fn as_number(&self) -> Result<&f64, ()> {
+        match self {
+            Value::Number(n) => Ok(n),
+            _ => Err(()),
+        }
     }
 
     pub fn bool(value: bool) -> Self {

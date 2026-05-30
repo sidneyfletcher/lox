@@ -37,18 +37,12 @@ impl<'src> Scanner<'src> {
     fn advance(&mut self) -> char {
         self.slice = self.iterator.as_str();
         self.start += 1;
-        match self.iterator.next() {
-            Some(c) => return c,
-            None => return '\0',
-        }
+        self.iterator.next().unwrap_or('\0')
     }
 
     fn peek_char(&mut self) -> char {
         // create a new iterator that starts at the previous position
-        match self.slice.chars().nth(1) {
-            Some(c) => return c,
-            None => return '\0',
-        }
+        self.slice.chars().nth(1).unwrap_or('\0')
     }
 
     fn match_char(&mut self, expected: char) -> bool {
@@ -279,6 +273,8 @@ pub enum TokenKind<'src> {
     While,
 
     Eof,
+
+    // errors
     UnterminatedString,
     UnterminatedComment,
     UnexpectedCharacter(char),
